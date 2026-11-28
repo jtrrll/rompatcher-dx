@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -26,35 +26,41 @@ enum Command {
         about = "Apply one or more patches to a ROM",
         after_help = "The patched ROM is written to stdout"
     )]
-    Apply {
-        #[arg(help = "File containing the unpatched ROM")]
-        unpatched_rom: PathBuf,
-        #[arg(required = true, help = "Patch files to apply in order")]
-        patches: Vec<PathBuf>,
-    },
+    Apply(ApplyArgs),
     #[command(
         about = "Create a patch from an unpatched ROM and a patched ROM",
         after_help = "The patch is written to stdout"
     )]
-    Create {
-        #[arg(help = "File containing the unpatched ROM")]
-        unpatched_rom: PathBuf,
-        #[arg(help = "File containing the patched ROM")]
-        patched_rom: PathBuf,
-    },
+    Create(CreateArgs),
+}
+
+#[derive(Debug, Args)]
+struct ApplyArgs {
+    #[arg(help = "File containing the unpatched ROM")]
+    unpatched_rom: PathBuf,
+    #[arg(required = true, help = "Patch files to apply in order")]
+    patches: Vec<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct CreateArgs {
+    #[arg(help = "File containing the unpatched ROM")]
+    unpatched_rom: PathBuf,
+    #[arg(help = "File containing the patched ROM")]
+    patched_rom: PathBuf,
 }
 
 impl Command {
     const fn name(&self) -> &'static str {
         match self {
-            Self::Apply { .. } => "apply",
-            Self::Create { .. } => "create",
+            Self::Apply(_) => "apply",
+            Self::Create(_) => "create",
         }
     }
 
     fn run(&self) -> Result<(), String> {
         match self {
-            Self::Apply { .. } | Self::Create { .. } => Err("not implemented".to_owned()),
+            Self::Apply(_) | Self::Create(_) => Err("not implemented".to_owned()),
         }
     }
 }
