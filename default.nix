@@ -1,5 +1,5 @@
 {
-  overlays.default = final: _prev: {
+  overlay = final: _prev: {
     rompatcher-dx = final.callPackage ./package.nix { };
   };
 }
