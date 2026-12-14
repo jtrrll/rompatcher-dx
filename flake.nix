@@ -18,13 +18,31 @@
         "aarch64-linux"
         "x86_64-linux"
       ];
-    in
-    {
       legacyPackages = inputs.nixpkgs.lib.genAttrs systems (
         system:
         import inputs.nixpkgs {
           inherit system;
           overlays = [ flakelessEntryPoint.overlay ];
+        }
+      );
+    in
+    {
+      inherit legacyPackages;
+      devShells = inputs.nixpkgs.lib.genAttrs systems (
+        system:
+        let
+          pkgs = legacyPackages.${system};
+        in
+        {
+          default = inputs.devenv.lib.mkShell {
+            inherit inputs pkgs;
+            modules = [
+              {
+                inputsFrom = [ pkgs.rompatcher-dx ];
+                languages.rust.enable = true;
+              }
+            ];
+          };
         }
       );
       overlays.default = flakelessEntryPoint.overlay;
