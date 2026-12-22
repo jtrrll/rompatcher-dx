@@ -24,11 +24,11 @@ struct Cli {
 enum Command {
     #[command(
         about = "Apply one or more patches to a ROM",
-        after_help = "The patched ROM is written to stdout"
+        after_help = "The target ROM is written to stdout"
     )]
     Apply(ApplyArgs),
     #[command(
-        about = "Create a patch from an unpatched ROM and a patched ROM",
+        about = "Create a patch from a source ROM and a target ROM",
         after_help = "The patch is written to stdout"
     )]
     Create(CreateArgs),
@@ -36,18 +36,18 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct ApplyArgs {
-    #[arg(help = "File containing the unpatched ROM")]
-    unpatched_rom: PathBuf,
+    #[arg(help = "File containing the source ROM")]
+    source_rom: PathBuf,
     #[arg(required = true, help = "Patch files to apply in order")]
     patches: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 struct CreateArgs {
-    #[arg(help = "File containing the unpatched ROM")]
-    unpatched_rom: PathBuf,
-    #[arg(help = "File containing the patched ROM")]
-    patched_rom: PathBuf,
+    #[arg(help = "File containing the source ROM")]
+    source_rom: PathBuf,
+    #[arg(help = "File containing the target ROM")]
+    target_rom: PathBuf,
 }
 
 impl Command {
