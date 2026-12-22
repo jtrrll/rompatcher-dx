@@ -75,8 +75,8 @@ When a record's 2-byte `size` field is `0x0000`, the record is run-length encode
 Abstractly, a decoded IPS patch consists of:
 
 - An ordered sequence of records, each either:
-  - **Regular**: `(offset, payload)` with `0 <= offset <= 0xFF_FFFF` and `1 <= len(payload) <= 65,535`; or
-  - **RLE**: `(offset, rle_size, value)` with `0 <= offset <= 0xFF_FFFF` and `1 <= rle_size <= 65,535`.
+  - **Regular**: `(offset, payload)` where `0 <= offset <= 0xFF_FFFF` and `payload` is a sequence of `u8` bytes with `1 <= len(payload) <= 65,535`; or
+  - **RLE**: `(offset, rle_size, value)` where `0 <= offset <= 0xFF_FFFF`, `1 <= rle_size <= 65,535`, and `value` is a `u8`.
 - An optional truncation ceiling `truncate` with `0 <= truncate <= 0xFF_FFFF`.
 
 For every well-formed record, its byte count `len` lies in `[1, 65,535]` and its exclusive end `end = offset + len` lies in `[1, MAX_END]` (`0x100_FFFE`).
@@ -89,26 +89,25 @@ A decoder parses an input byte sequence as follows:
 
 1. **Header check**: Reject the input if it has fewer than 5 bytes or does not begin with `PATCH`.
 2. **Record loop**: Starting at byte position 5, repeat until the end marker is consumed:
-   - If no bytes remain, reject the input (missing `EOF` marker).
-   - If fewer than 3 bytes remain, reject the input (truncated record offset).
-   - Read the 3-byte big-endian `offset`, and let `remaining` be the number of unread bytes after those 3 bytes.
+   - If fewer than 3 bytes remain, reject the input (missing `EOF` marker or truncated record offset).
+   - Read the 3-byte big-endian `offset`, advance the cursor by 3 bytes, and let `remaining` be the number of unread bytes after `offset`.
    - **End-marker check (MUST precede reading `size`)**: If `offset == 0x454F46` and `remaining` is `0` or `3`:
      - If `remaining == 0`, decoding succeeds with no truncation trailer.
      - If `remaining == 3`, decoding succeeds with `truncate` set to those 3 bytes as a big-endian `u24`.
    - Otherwise (including when `offset == 0x454F46` with `remaining` not in `{0, 3}`), parse a record at `offset`:
-     - If fewer than 2 bytes remain, reject the input (truncated record size).
-     - Read the 2-byte big-endian `size`.
+     - If fewer than 2 unread bytes remain, reject the input (truncated record size).
+     - Read the 2-byte big-endian `size` and advance the cursor by 2 bytes.
      - If `size == 0` (RLE record):
-       - If fewer than 3 bytes remain, reject the input (truncated RLE record).
-       - Read `rle_size` (2 bytes) and `value` (1 byte). If `rle_size == 0`, reject the input (zero-length RLE).
-       - Append the RLE record and advance past those 3 bytes.
+       - If fewer than 3 unread bytes remain, reject the input (truncated RLE record).
+       - Read `rle_size` (2 bytes) and `value` (1 byte), and advance the cursor by 3 bytes. If `rle_size == 0`, reject the input (zero-length RLE).
+       - Append the RLE record.
      - If `size > 0` (regular record):
-       - If fewer than `size` bytes remain, reject the input (truncated regular payload).
-       - Read `size` bytes as `payload`, append the regular record, and advance by `size` bytes.
+       - If fewer than `size` unread bytes remain, reject the input (truncated regular payload).
+       - Read `size` bytes as `payload`, advance the cursor by `size` bytes, and append the regular record.
 
 Any valid record starting at `0x454F46` is followed by at least 3 bytes of record data plus the 3-byte `EOF` marker (at least 6 bytes remaining, never 0 or 3), so length-aware end-marker detection is unambiguous and preserves an exact bijection with encoding.
 
-Every non-terminating iteration of Step 2 consumes at least 6 bytes (a 1-byte regular record), so decoding always terminates in finite time. The rejection reasons in parentheses above are informative; implementations MAY choose their own error types, granularity, and rejection order (other than checking the end marker before reading `size`) as long as every valid input is accepted and every invalid input is rejected.
+Every non-terminating iteration of Step 2 consumes at least 6 bytes (a 1-byte regular record), so decoding always terminates in finite time. The rejection reasons in parentheses above are informative; implementations MAY choose their own error types, granularity, and rejection order as long as every valid input is accepted and every invalid input is rejected.
 
 ### 3.3 Encoding
 
@@ -143,7 +142,7 @@ Let `max_end` be the maximum exclusive end across all records in the patch (or `
 
 ### 4.2 Creating a Patch
 
-The wire bytes produced when creating an IPS patch from a source ROM `source` and a target ROM `target` are not uniquely determined by the format: encoders are free to choose RLE thresholds, record-merging heuristics, or overlap strategies.
+The wire bytes produced when creating an IPS patch from a source ROM `source` and a target ROM `target` are not uniquely determined by the format: patch creators are free to choose RLE thresholds, record-merging heuristics, or overlap strategies.
 
 #### Expressibility Condition
 
@@ -154,15 +153,15 @@ A source ROM `source` and a target ROM `target` are expressible as an IPS patch 
 
 Condition 2 implies that a ROM cannot be grown past `MAX_END` (if `len(target) > len(source)` and `len(target) > MAX_END`, then index `len(target) - 1` violates `i < len(source)`). Conversely, if `len(source) == len(target) > MAX_END` and `source` and `target` agree at all indices `>= MAX_END`, the pair is expressible.
 
-#### Encoder Contract
+#### Patch Creator Contract
 
 For any finite byte sequences `source` and `target`:
 
 1. **Completeness**: Patch creation MUST succeed if and only if `(source, target)` satisfies the expressibility condition above.
 2. **Validity**: Every created patch MUST be accepted by decoding (Section 3.2).
 3. **Soundness**: Applying the created patch to `source` (Section 4.1) MUST produce `target`.
-4. **Sentinel avoidance**: Patch creation MUST NOT emit any record with `offset == 0x454F46`, so created patches remain compatible with streaming decoders that stop unconditionally at `EOF`. When a modification starts at `0x454F46`, the encoder can cover it from an earlier offset (for example, starting at `0x454F45` and including `target[0x454F45]`, splitting if length would exceed `65,535`).
-5. **Minimal truncation trailer (SHOULD)**: The encoder SHOULD emit a truncation trailer if and only if `len(target) < len(source)`, with value `len(target)`.
+4. **Sentinel avoidance**: Patch creation MUST NOT emit any record with `offset == 0x454F46`, so created patches remain compatible with streaming decoders that stop unconditionally at `EOF`. When a modification starts at `0x454F46`, the patch creator can cover it from an earlier offset (for example, starting a regular record at `0x454F45` that includes `target[0x454F45]`, splitting if length would exceed `65,535`; an RLE run at `0x454F46` whose byte differs from `target[0x454F45]` can emit a regular record covering at least `[0x454F45, 0x454F47)` before resuming RLE).
+5. **Minimal truncation trailer (SHOULD)**: When `len(target) < len(source)`, Soundness already requires emitting a truncation trailer with value `len(target)`. When `len(target) >= len(source)`, the patch creator SHOULD omit the truncation trailer.
 
 Note that when `len(target) > len(source)` with trailing `0x00` bytes, Soundness requires at least one record to end at `len(target)` so application grows the ROM to full size.
 
@@ -178,22 +177,29 @@ To keep formal verification auditable, a proof of compliance SHOULD formalize on
 2. **Encoding** (Section 3.3): the pure mapping from a well-formed abstract patch to wire bytes.
 3. **Patch application** (Section 4.1): the pure mapping from a source ROM and a well-formed abstract patch to a target ROM.
 
-Decoding, patch creation, and the expressibility condition do not need to be trusted; they are verified directly against these three definitions.
+Decoding, executable encoding, executable application, patch creation, and the expressibility condition do not need to be trusted; they are verified directly against these three definitions.
 
 ### 5.2 Proof Obligations
 
 A formally verified implementation claiming compliance with this specification MUST prove the following theorems against the trusted core. For invalid inputs, correctness requires only that the implementation rejects them (returns an error); specific error variants are outside the scope of formal verification.
 
-1. **Codec soundness and completeness (bijection)**:
-   - Decoding succeeds with `patch` on `raw` if and only if `patch` is well-formed and `encode(patch) == raw`.
-   - In particular, decoding rejects every byte sequence that is not the encoding of some well-formed patch, and encoding followed by decoding (and vice versa) is an exact round-trip.
-2. **Totality and overflow freedom**: Decoding, encoding, applying, and creating terminate without panic or arithmetic overflow on every finite input.
-3. **Closed-form output length**: Applying a well-formed patch to `source` yields length `max(len(source), max_end)` (no truncation) or `min(max(len(source), max_end), truncate)` (with truncation `truncate`), where `max_end` is the maximum record end (or `0` if empty).
-4. **High-offset preservation**: Applying a well-formed patch without a truncation trailer preserves every byte of `source` at indices `>= MAX_END` (`0x100_FFFE`).
-5. **Empty-patch identity**: `PATCHEOF` decodes to the empty patch (no records, no truncation) and acts as the identity function on every source ROM.
-6. **Creation soundness**: Whenever creation succeeds on `(source, target)`, decoding and applying the produced patch to `source` succeeds and yields `target`, and no emitted record has offset `0x454F46`.
-7. **Creation completeness**: Creation succeeds on `(source, target)` if and only if `(source, target)` satisfies the expressibility condition of Section 4.2.
-8. **Expressibility equivalence**: `(source, target)` satisfies the expressibility condition of Section 4.2 if and only if there exists a well-formed patch whose application to `source` yields `target`.
+All executable operations (`decode`, `encode`, `apply`, and `create`) MUST terminate without panic or arithmetic overflow on every finite input. For in-memory implementations whose byte buffers are bounded by a platform capacity (such as `isize::MAX` in Rust, assuming at least 32-bit `usize` so `MAX_END` is representable), obligations producing an output byte sequence (`encode`, `apply`, and `create`) MAY be conditioned on the required output fitting within that capacity (returning an explicit capacity error otherwise).
+
+1. **Decoder soundness and completeness (bijection)**:
+   - Executable decoding succeeds with `patch` on `raw` if and only if `patch` is well-formed and TCB `encode(patch) == raw`.
+   - Corollary: decoding rejects every byte sequence that is not the encoding of some well-formed patch, and TCB encoding followed by decoding (and vice versa) is an exact round-trip.
+2. **Encoder equivalence and rejection**:
+   - Executable encoding succeeds with `raw` on `patch` if and only if `patch` is well-formed and `raw` equals TCB `encode(patch)` (within output capacity).
+3. **Application equivalence**:
+   - For any well-formed `patch` and source ROM `source`, executable application succeeds with `target` equal to TCB `apply(source, patch)` (within output capacity), without arithmetic overflow or out-of-bounds indexing.
+4. **Closed-form output length**:
+   - TCB `apply(source, patch)` on a well-formed `patch` yields length `max(len(source), max_end)` (no truncation) or `min(max(len(source), max_end), truncate)` (with truncation `truncate`), where `max_end` is the maximum record end (or `0` if empty).
+5. **High-offset preservation**:
+   - For any well-formed `patch` without a truncation trailer and `target = TCB apply(source, patch)`, for every index `i >= MAX_END` (`0x100_FFFE`), `i < len(target)` if and only if `i < len(source)`, and whenever `i < len(source)`, `target[i] == source[i]`.
+6. **Creation soundness**:
+   - Whenever creation succeeds with wire bytes `raw` on `(source, target)`, there exists a well-formed abstract `patch` such that TCB `encode(patch) == raw`, TCB `apply(source, patch) == target`, and no record in `patch` has `offset == 0x454F46`.
+7. **Creation completeness and expressibility**:
+   - `(source, target)` satisfies the expressibility condition of Section 4.2 if and only if there exists a well-formed patch whose TCB application to `source` yields `target`, and creation succeeds on `(source, target)` if and only if that condition holds (within output capacity).
 
 ---
 
@@ -209,7 +215,7 @@ IPS originated informally in the early 1990s. The widely cited [ZeroSoft specifi
 | **Record at `offset == 0x454F46`** | Unmentioned | Stops only if 0 bytes, 3 bytes, or `'{'` follow; otherwise parses as record | Decoder stops only when 0 or 3 bytes remain (otherwise parses record); patch creation avoids emitting `0x454F46` |
 | **3-byte trailer after `EOF`** | Unmentioned | Exact resize (truncates or zero-pads to `truncate`); bug: ignores `truncate == 0` due to JS falsiness | Truncation ceiling, honoring `truncate == 0` |
 | **Record extending past `truncate`** | Unmentioned | Resizes to `truncate` before applying records | Allowed; apply records then truncate to `truncate` |
-| **Trailing bytes (not 0 or 3) after `EOF`** | Unmentioned | Parses `{...}` as EBP JSON metadata; otherwise continues loop if `offset == 0x454F46` | Reject (EBP is a separate format) |
+| **Trailing bytes (not 0 or 3) after `EOF`** | Unmentioned | Parses `{...}` as EBP JSON metadata; otherwise continues loop if `offset == 0x454F46` | Continues record loop at `offset == 0x454F46` (rejects EBP `{...}` and any non-record trailer) |
 | **Out-of-order / overlapping records** | Unmentioned | Allowed; sequential last-write-wins | Allowed; sequential left-to-right |
 | **Gap beyond source ROM size** | Unmentioned | Zero-filled (`0x00`) | Zero-filled (`0x00`) |
 | **Source ROM > 16 MiB in apply** | Ambiguous ("2^24-1 bits" typo) | Allowed; untouched tail preserved | Allowed; no input size cap |
@@ -218,13 +224,13 @@ IPS originated informally in the early 1990s. The widely cited [ZeroSoft specifi
 ### 6.2 Rationale for Design Choices
 
 1. **Truncation ceiling over exact resize (diverges from [RomPatcher.js][rompatcher-js-ips])**:
-   The 3-byte footer originated as SNESTool / Lunar IPS's file-truncation extension ([SnesLab][sneslab-ips]), and standard encoders only emit it when shrinking a ROM. Treating it as an upper bound matches its documented truncation purpose, avoids silently zero-padding a wrong smaller ROM, and still honors `truncate == 0` (avoiding RomPatcher.js's falsy-zero bug).
+   The 3-byte footer originated as SNESTool / Lunar IPS's file-truncation extension ([SnesLab][sneslab-ips]), and standard patch creators only emit it when shrinking a ROM. Treating it as an upper bound matches its documented truncation purpose, avoids silently zero-padding a wrong smaller ROM, and still honors `truncate == 0` (avoiding RomPatcher.js's falsy-zero bug).
 2. **Reject `rle_size == 0` (follows [ZeroSoft][zerosoft-ips] over [RomPatcher.js][rompatcher-js-ips])**:
    ZeroSoft explicitly requires a nonzero RLE length, and `0x0000` has historically been conjectured to mean either 0 or 65,536 bytes. Rejecting it removes the ambiguity and ensures every valid record writes at least one byte.
 3. **Length-aware `EOF` on decode, avoid `0x454F46` on create (compatible with [RomPatcher.js][rompatcher-js-ips] and streaming patchers)**:
-   Because any valid record at `0x454F46` leaves at least 6 bytes remaining after its offset (at least 3 bytes of record data plus the 3-byte `EOF` marker), checking whether 0 or 3 bytes remain distinguishes `EOF` unambiguously while preserving codec bijection. Avoiding `0x454F46` during patch creation keeps newly generated patches compatible with older streaming patchers that stop unconditionally on `EOF`.
+   As shown in Section 3.2, checking whether 0 or 3 bytes remain distinguishes `EOF` unambiguously from a record at `0x454F46` while preserving codec bijection. Avoiding `0x454F46` during patch creation keeps newly generated patches compatible with older streaming patchers that stop unconditionally on `EOF`.
 4. **Exact expressibility in creation**:
-   Because IPS records can write up to `0x100_FFFE` and leave bytes beyond `0x100_FFFE` untouched when `len(source) == len(target)`, defining creation against Section 4.2 yields an exact necessary-and-sufficient characterization rather than an arbitrary encoder cutoff.
+   Because IPS records can write up to `0x100_FFFE` and leave bytes beyond `0x100_FFFE` untouched when `len(source) == len(target)`, defining creation against Section 4.2 yields an exact necessary-and-sufficient characterization rather than an arbitrary cutoff.
 
 ---
 
