@@ -272,7 +272,8 @@ All executable operations (`decode`, `encode`, `apply`, and `create`) MUST termi
 6. **Creation soundness**:
    - Whenever creation succeeds with wire bytes `raw` on `(source, target, metadata)`, there exists a well-formed `patch` such that TCB `encode(patch) == raw`, `patch.metadata == metadata`, and TCB `apply(source, patch)` succeeds with `target`.
 7. **Creation completeness**:
-   - Creation succeeds on `(source, target, metadata)` if and only if `(source, target, metadata)` satisfies the expressibility condition of Section 4.2 (within output capacity).
+   - If `(source, target, metadata)` violates the expressibility condition of Section 4.2, creation MUST reject it.
+   - If `(source, target, metadata)` satisfies the expressibility condition of Section 4.2, creation MUST succeed (or, for bounded-memory implementations, return an explicit capacity error only when the creator's output cannot fit within platform capacity; implementations SHOULD prove a concrete sufficient bound, such as worst-case `TargetRead`-only output fitting within capacity, under which success is guaranteed).
 
 ---
 

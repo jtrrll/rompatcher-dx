@@ -199,7 +199,8 @@ All executable operations (`decode`, `encode`, `apply`, and `create`) MUST termi
 6. **Creation soundness**:
    - Whenever creation succeeds with wire bytes `raw` on `(source, target)`, there exists a well-formed abstract `patch` such that TCB `encode(patch) == raw`, TCB `apply(source, patch) == target`, and no record in `patch` has `offset == 0x454F46`.
 7. **Creation completeness and expressibility**:
-   - `(source, target)` satisfies the expressibility condition of Section 4.2 if and only if there exists a well-formed patch whose TCB application to `source` yields `target`, and creation succeeds on `(source, target)` if and only if that condition holds (within output capacity).
+   - `(source, target)` satisfies the expressibility condition of Section 4.2 if and only if there exists a well-formed patch whose TCB application to `source` yields `target`.
+   - If `(source, target)` violates the expressibility condition, creation MUST reject it; if it satisfies the expressibility condition, creation MUST succeed (or, for bounded-memory implementations, return an explicit capacity error only when the creator's output cannot fit within platform capacity).
 
 ---
 
