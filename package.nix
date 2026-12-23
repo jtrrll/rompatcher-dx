@@ -1,13 +1,11 @@
 {
+  callPackage,
   lib,
   rustPlatform,
+  stdenv,
 }:
 let
   cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-in
-rustPlatform.buildRustPackage {
-  pname = "rompatcher-dx";
-  inherit (cargoManifest.workspace.package) version;
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
@@ -16,12 +14,48 @@ rustPlatform.buildRustPackage {
       ./crates
     ];
   };
+  verus = callPackage ./verus.nix { };
+  verusCheck = stdenv.mkDerivation {
+    pname = "rompatcher-dx-verus";
+    inherit (cargoManifest.workspace.package) version;
+    inherit src;
+    cargoDeps = rustPlatform.importCargoLock {
+      lockFile = ./Cargo.lock;
+    };
+    nativeBuildInputs = [
+      rustPlatform.cargoSetupHook
+      verus
+    ];
+    dontConfigure = true;
+    buildPhase = ''
+      runHook preBuild
+      cargo-verus verus verify --offline --package rompatcher-dx
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      touch "$out"
+      runHook postInstall
+    '';
+  };
+in
+rustPlatform.buildRustPackage {
+  pname = "rompatcher-dx";
+  inherit (cargoManifest.workspace.package) version;
+  inherit src;
   cargoLock.lockFile = ./Cargo.lock;
   cargoBuildFlags = [
     "--package"
     "rompatcher-dx-cli"
   ];
   cargoTestFlags = [ "--workspace" ];
+
+  passthru = {
+    inherit verus;
+    tests = lib.optionalAttrs (lib.meta.availableOn stdenv.buildPlatform verus) {
+      verus = verusCheck;
+    };
+  };
 
   meta = {
     description = "ROM patching library and CLI";

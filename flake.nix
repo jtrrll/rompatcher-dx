@@ -28,6 +28,15 @@
     in
     {
       inherit legacyPackages;
+      checks = inputs.nixpkgs.lib.genAttrs systems (
+        system:
+        let
+          pkgs = legacyPackages.${system};
+        in
+        {
+          inherit (pkgs.rompatcher-dx.tests) verus;
+        }
+      );
       devShells = inputs.nixpkgs.lib.genAttrs systems (
         system:
         let
@@ -40,6 +49,7 @@
               {
                 inputsFrom = [ pkgs.rompatcher-dx ];
                 languages.rust.enable = true;
+                packages = [ pkgs.rompatcher-dx.verus ];
               }
             ];
           };
