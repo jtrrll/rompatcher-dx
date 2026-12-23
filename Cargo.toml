@@ -13,6 +13,7 @@ keywords = ["rom", "patch", "ips", "romhacking"]
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+proptest = "1.12"
 vstd = "=0.0.0-2026-11-01-0251"
 
 [workspace.lints.rust]
@@ -55,6 +56,7 @@ nursery = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 restriction = { level = "deny", priority = -1 }
 alloc_instead_of_core = "allow"
+big_endian_bytes = "allow"
 blanket_clippy_restriction_lints = "allow"
 implicit_return = "allow"
 inline_modules = "allow"
@@ -64,13 +66,13 @@ missing_inline_in_public_items = "allow"
 missing_trait_methods = "allow"
 pattern_type_mismatch = "allow"
 pub_use = "allow"
-pub_without_shorthand = "allow"
+pub_with_shorthand = "allow"
 question_mark_used = "allow"
+rest_pattern_accessible_field = "allow"
 self_named_module_files = "allow"
 semicolon_outside_block = "allow"
 separated_literal_suffix = "allow"
 single_call_fn = "allow"
 std_instead_of_alloc = "allow"
 std_instead_of_core = "allow"
-big_endian_bytes = "allow"
 little_endian_bytes = "allow"

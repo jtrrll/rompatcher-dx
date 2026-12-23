@@ -13,6 +13,9 @@ keywords.workspace = true
 [dependencies]
 vstd.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [package.metadata.verus]
 verify = true
 
