@@ -17,50 +17,30 @@
     inputs:
     let
       flakelessEntryPoint = import ./default.nix;
-      systems = [
-        "aarch64-darwin"
-        "aarch64-linux"
-        "x86_64-linux"
-      ];
-      legacyPackages = inputs.nixpkgs.lib.genAttrs systems (
-        system:
-        import inputs.nixpkgs {
-          inherit system;
-          overlays = [ flakelessEntryPoint.overlay ];
-        }
-      );
-      treefmtEval = inputs.nixpkgs.lib.genAttrs systems (
-        system: inputs.treefmt-nix.lib.evalModule legacyPackages.${system} ./treefmt.nix
-      );
+      forAllSystems = f: inputs.nixpkgs.lib.mapAttrs f inputs.self.legacyPackages;
+      treefmtEval = forAllSystems (_system: pkgs: inputs.treefmt-nix.lib.evalModule pkgs ./treefmt.nix);
     in
     {
-      inherit legacyPackages;
-      formatter = inputs.nixpkgs.lib.genAttrs systems (
-        system: treefmtEval.${system}.config.build.wrapper
-      );
-      checks = inputs.nixpkgs.lib.genAttrs systems (
-        system:
-        let
-          pkgs = legacyPackages.${system};
-        in
-        {
+      legacyPackages = inputs.nixpkgs.lib.mapAttrs (
+        _system: pkgs: pkgs.extend flakelessEntryPoint.overlay
+      ) inputs.nixpkgs.legacyPackages;
+      formatter = forAllSystems (system: _pkgs: treefmtEval.${system}.config.build.wrapper);
+      checks = forAllSystems (
+        system: pkgs:
+        pkgs.rompatcher-dx.tests
+        // {
           formatting = treefmtEval.${system}.config.build.check inputs.self;
-          inherit (pkgs.rompatcher-dx.tests) verus;
         }
       );
-      devShells = inputs.nixpkgs.lib.genAttrs systems (
-        system:
-        let
-          pkgs = legacyPackages.${system};
-        in
-        {
+      devShells = forAllSystems (
+        system: pkgs: {
           default = inputs.devenv.lib.mkShell {
             inherit inputs pkgs;
             modules = [
               {
                 inputsFrom = [ pkgs.rompatcher-dx ];
                 languages.rust.enable = true;
-                packages = [
+                packages = pkgs.lib.filter (pkgs.lib.meta.availableOn pkgs.stdenv.buildPlatform) [
                   pkgs.rompatcher-dx.verus
                   treefmtEval.${system}.config.build.wrapper
                 ];
