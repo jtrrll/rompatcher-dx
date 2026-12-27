@@ -1,4 +1,4 @@
-use super::{PatchError, Patch};
+use super::{Patch, PatchError};
 
 /// Decodes an IPS patch from raw bytes.
 ///

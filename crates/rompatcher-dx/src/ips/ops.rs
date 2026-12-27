@@ -1,4 +1,4 @@
-use super::{PatchError, Patch};
+use super::{Patch, PatchError};
 
 /// Applies a well-formed IPS patch to `source`.
 ///

@@ -7,6 +7,10 @@
       url = "github:cachix/devenv/main";
     };
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    treefmt-nix = {
+      inputs.nixpkgs.follows = "nixpkgs";
+      url = "github:numtide/treefmt-nix";
+    };
   };
 
   outputs =
@@ -25,15 +29,22 @@
           overlays = [ flakelessEntryPoint.overlay ];
         }
       );
+      treefmtEval = inputs.nixpkgs.lib.genAttrs systems (
+        system: inputs.treefmt-nix.lib.evalModule legacyPackages.${system} ./treefmt.nix
+      );
     in
     {
       inherit legacyPackages;
+      formatter = inputs.nixpkgs.lib.genAttrs systems (
+        system: treefmtEval.${system}.config.build.wrapper
+      );
       checks = inputs.nixpkgs.lib.genAttrs systems (
         system:
         let
           pkgs = legacyPackages.${system};
         in
         {
+          formatting = treefmtEval.${system}.config.build.check inputs.self;
           inherit (pkgs.rompatcher-dx.tests) verus;
         }
       );
@@ -49,7 +60,10 @@
               {
                 inputsFrom = [ pkgs.rompatcher-dx ];
                 languages.rust.enable = true;
-                packages = [ pkgs.rompatcher-dx.verus ];
+                packages = [
+                  pkgs.rompatcher-dx.verus
+                  treefmtEval.${system}.config.build.wrapper
+                ];
               }
             ];
           };
