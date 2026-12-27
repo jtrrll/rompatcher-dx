@@ -29,6 +29,7 @@
         system: pkgs:
         pkgs.rompatcher-dx.tests
         // {
+          build = pkgs.rompatcher-dx;
           formatting = treefmtEval.${system}.config.build.check inputs.self;
         }
       );
