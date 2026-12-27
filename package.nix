@@ -5,7 +5,7 @@
   stdenv,
 }:
 let
-  cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+  cargoManifest = lib.importTOML ./Cargo.toml;
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [

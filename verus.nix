@@ -158,7 +158,7 @@ stdenv.mkDerivation {
     homepage = "https://github.com/verus-lang/verus";
     license = lib.licenses.mit;
     mainProgram = "verus";
-    platforms = builtins.attrNames sources;
+    platforms = lib.attrNames sources;
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
   };
 }
