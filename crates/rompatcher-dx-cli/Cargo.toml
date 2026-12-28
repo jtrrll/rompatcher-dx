@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+rompatcher-dx.workspace = true
 
 [lints]
 workspace = true

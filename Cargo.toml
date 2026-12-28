@@ -14,6 +14,7 @@ keywords = ["rom", "patch", "ips", "romhacking"]
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
 proptest = "1.12"
+rompatcher-dx = { path = "crates/rompatcher-dx" }
 vstd = "=0.0.0-2026-11-01-0251"
 
 [workspace.lints.rust]
