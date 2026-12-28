@@ -21,3 +21,7 @@ const MAX_OFFSET: u32 = 0xFF_FFFF;
 const MAX_RECORD_LEN: u16 = 0xFFFF;
 
 const MAX_END: u32 = 0x100_FFFE;
+
+const REGULAR_HEADER_LEN: usize = 5;
+
+const RLE_RECORD_LEN: usize = 8;

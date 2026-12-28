@@ -39,7 +39,6 @@ pub(super) enum Record {
     },
 }
 
-#[expect(dead_code, reason = "used once IPS ops are implemented")]
 impl Record {
     #[must_use]
     pub(super) fn end(&self) -> u32 {

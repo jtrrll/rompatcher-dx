@@ -1,10 +1,8 @@
 use std::num::{NonZeroU16, NonZeroUsize};
 
 use super::model::{Offset, Payload, Record};
-use super::{EOF_MARKER, EOF_OFFSET, MAGIC, Patch, PatchError};
+use super::{EOF_MARKER, EOF_OFFSET, MAGIC, Patch, PatchError, REGULAR_HEADER_LEN, RLE_RECORD_LEN};
 
-const REGULAR_HEADER_LEN: usize = 5;
-const RLE_RECORD_LEN: usize = 8;
 const RLE_TAG: [u8; 2] = [0, 0];
 const TRUNCATE_LEN: usize = 3;
 
@@ -21,9 +19,10 @@ pub fn encode(patch: &Patch) -> Result<Vec<u8>, PatchError> {
     }
 
     output.extend_from_slice(&MAGIC);
-    for record in patch.records() {
-        encode_record(record, &mut output);
-    }
+    patch
+        .records()
+        .iter()
+        .for_each(|record| encode_record(record, &mut output));
     output.extend_from_slice(&EOF_MARKER);
     if let Some(truncate) = patch.truncate() {
         output.extend_from_slice(&encode_offset(truncate));
