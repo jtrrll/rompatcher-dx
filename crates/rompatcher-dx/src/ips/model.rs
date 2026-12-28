@@ -1,4 +1,4 @@
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use super::{MAX_OFFSET, MAX_RECORD_LEN};
 
@@ -9,7 +9,6 @@ pub struct Patch {
     truncate: Option<Offset>,
 }
 
-#[expect(dead_code, reason = "used once IPS codec and ops are implemented")]
 impl Patch {
     #[must_use]
     pub(super) const fn new(records: Vec<Record>, truncate: Option<Offset>) -> Self {
@@ -27,7 +26,6 @@ impl Patch {
     }
 }
 
-#[expect(dead_code, reason = "used once IPS codec and ops are implemented")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Record {
     Regular {
@@ -41,18 +39,20 @@ pub(super) enum Record {
     },
 }
 
-#[expect(dead_code, reason = "used once IPS codec and ops are implemented")]
+#[expect(dead_code, reason = "used once IPS ops are implemented")]
 impl Record {
     #[must_use]
     pub(super) fn end(&self) -> u32 {
-        self.offset().get().saturating_add(u32::from(self.len()))
+        self.offset()
+            .get()
+            .saturating_add(NonZeroU32::from(self.len()).get())
     }
 
     #[must_use]
-    pub(super) fn len(&self) -> u16 {
+    pub(super) fn len(&self) -> NonZeroU16 {
         match self {
             Self::Regular { payload, .. } => payload.len(),
-            Self::RunLengthEncoded { size, .. } => size.get(),
+            Self::RunLengthEncoded { size, .. } => *size,
         }
     }
 
@@ -67,7 +67,6 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Offset(u32);
 
-#[expect(dead_code, reason = "used once IPS codec and ops are implemented")]
 impl Offset {
     #[must_use]
     pub(super) const fn get(self) -> u32 {
@@ -86,7 +85,6 @@ impl Offset {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Payload(Vec<u8>);
 
-#[expect(dead_code, reason = "used once IPS codec and ops are implemented")]
 impl Payload {
     #[must_use]
     pub(super) fn as_slice(&self) -> &[u8] {
@@ -94,8 +92,17 @@ impl Payload {
     }
 
     #[must_use]
-    pub(super) fn len(&self) -> u16 {
-        u16::try_from(self.0.len()).unwrap_or(MAX_RECORD_LEN)
+    pub(super) fn len(&self) -> NonZeroU16 {
+        #[expect(
+            clippy::expect_used,
+            reason = "Payload::new enforces len <= MAX_RECORD_LEN"
+        )]
+        let len = u16::try_from(self.0.len()).expect("Payload length fits in u16");
+        #[expect(
+            clippy::expect_used,
+            reason = "Payload::new enforces non-empty payload"
+        )]
+        NonZeroU16::new(len).expect("Payload is non-empty")
     }
 
     pub(super) fn new(bytes: Vec<u8>) -> Option<Self> {
