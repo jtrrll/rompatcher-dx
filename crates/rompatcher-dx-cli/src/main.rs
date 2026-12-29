@@ -89,7 +89,7 @@ impl Format {
     }
 
     fn detect(bytes: &[u8]) -> Option<Self> {
-        bytes.starts_with(b"PATCH").then_some(Self::Ips)
+        bytes.starts_with(&ips::MAGIC_HEADER).then_some(Self::Ips)
     }
 }
 

@@ -6,11 +6,11 @@ use rompatcher_dx::ips::*;
 #[test]
 fn apply_overlapping_out_of_order_and_gap_records() {
     let raw = [
-        b"PATCH".as_slice(),
+        MAGIC_HEADER.as_slice(),
         &[0x00, 0x00, 0x05, 0x00, 0x02, 0xAA, 0xBB],
         &[0x00, 0x00, 0x01, 0x00, 0x01, 0xCC],
         &[0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x03, 0xDD],
-        b"EOF".as_slice(),
+        EOF_MARKER.as_slice(),
     ]
     .concat();
     let patch = decode(&raw);
@@ -26,9 +26,9 @@ fn apply_overlapping_out_of_order_and_gap_records() {
 #[test]
 fn apply_record_extending_past_truncate_is_clipped() {
     let raw = [
-        b"PATCH".as_slice(),
+        MAGIC_HEADER.as_slice(),
         &[0x00, 0x00, 0x01, 0x00, 0x04, 0xAA, 0xBB, 0xCC, 0xDD],
-        b"EOF".as_slice(),
+        EOF_MARKER.as_slice(),
         &[0x00, 0x00, 0x03],
     ]
     .concat();
@@ -41,8 +41,13 @@ fn apply_record_extending_past_truncate_is_clipped() {
 
 #[test]
 fn apply_truncate_does_not_pad_upward() {
-    let raw = b"PATCHEOF\x00\x00\x0A";
-    let patch = decode(raw);
+    let raw = [
+        MAGIC_HEADER.as_slice(),
+        EOF_MARKER.as_slice(),
+        &[0x00, 0x00, 0x0A],
+    ]
+    .concat();
+    let patch = decode(&raw);
     assert!(patch.is_ok());
     if let Ok(decoded) = patch {
         assert_eq!(
@@ -55,9 +60,9 @@ fn apply_truncate_does_not_pad_upward() {
 #[test]
 fn apply_truncate_zero_yields_empty() {
     let raw = [
-        b"PATCH".as_slice(),
+        MAGIC_HEADER.as_slice(),
         &[0x00, 0x00, 0x02, 0x00, 0x01, 0xFF],
-        b"EOF".as_slice(),
+        EOF_MARKER.as_slice(),
         &[0x00, 0x00, 0x00],
     ]
     .concat();
@@ -73,7 +78,7 @@ fn apply_truncate_zero_yields_empty() {
 
 #[test]
 fn create_accepts_large_roms_with_matching_high_tail() {
-    let source = vec![0x11_u8; 0x101_0005];
+    let source = vec![0x11_u8; to_usize(MAX_END).saturating_add(7)];
     let mut target = source.clone();
     if let Some(first) = target.first_mut() {
         *first = 0x22;
@@ -92,8 +97,9 @@ fn create_accepts_large_roms_with_matching_high_tail() {
 
 #[test]
 fn create_allows_shrinking_to_max_offset() {
-    let source = vec![0_u8; 0x100_0000];
-    let target = vec![0_u8; 0xFF_FFFF];
+    let max_offset = to_usize(MAX_OFFSET);
+    let source = vec![0_u8; max_offset.saturating_add(1)];
+    let target = vec![0_u8; max_offset];
 
     let created = create(&source, &target);
     assert!(created.is_ok());
@@ -108,9 +114,11 @@ fn create_allows_shrinking_to_max_offset() {
 
 #[test]
 fn create_avoids_eof_offset_sentinel() {
-    let source = vec![0_u8; 0x45_4F50];
+    let eof_offset = to_usize(EOF_OFFSET);
+    let end = eof_offset.saturating_add(10);
+    let source = vec![0_u8; end];
     let mut target = source.clone();
-    if let Some(slot) = target.get_mut(0x45_4F46..0x45_4F50) {
+    if let Some(slot) = target.get_mut(eof_offset..end) {
         slot.fill(0xAA);
     }
 
@@ -151,8 +159,9 @@ fn create_bridges_short_unchanged_gaps() {
 
 #[test]
 fn create_chunks_diffs_larger_than_max_record_len() {
-    let source = vec![0_u8; 70_000];
-    let target: Vec<u8> = (0_usize..70_000)
+    let len = usize::from(MAX_RECORD_LEN).saturating_add(4_465);
+    let source = vec![0_u8; len];
+    let target: Vec<u8> = (0_usize..len)
         .map(|idx| u8::try_from((idx % 251).saturating_add(1)).unwrap_or(1))
         .collect();
 
@@ -169,14 +178,15 @@ fn create_chunks_diffs_larger_than_max_record_len() {
 
 #[test]
 fn create_rejects_growing_past_max_end() {
-    let source = vec![0_u8; 0x100_FFFE];
-    let target = vec![0_u8; 0x100_FFFF];
+    let max_end = to_usize(MAX_END);
+    let source = vec![0_u8; max_end];
+    let target = vec![0_u8; max_end.saturating_add(1)];
     assert_eq!(create(&source, &target).ok(), None);
 }
 
 #[test]
 fn create_rejects_high_offset_mismatch() {
-    let source = vec![0_u8; 0x100_FFFF];
+    let source = vec![0_u8; to_usize(MAX_END).saturating_add(1)];
     let mut target = source.clone();
     if let Some(last) = target.last_mut() {
         *last = 0xFF;
@@ -186,15 +196,16 @@ fn create_rejects_high_offset_mismatch() {
 
 #[test]
 fn create_rejects_shrinking_past_max_offset() {
-    let source = vec![0_u8; 0x100_0001];
-    let target = vec![0_u8; 0x100_0000];
+    let past_max_offset = to_usize(MAX_OFFSET).saturating_add(1);
+    let source = vec![0_u8; past_max_offset.saturating_add(1)];
+    let target = vec![0_u8; past_max_offset];
     assert_eq!(create(&source, &target).ok(), None);
 }
 
 #[test]
 fn create_writes_into_high_tail_up_to_max_end() {
     let source = Vec::new();
-    let target = vec![0_u8; 0x100_FFFE];
+    let target = vec![0_u8; to_usize(MAX_END)];
 
     let created = create(&source, &target);
     assert!(created.is_ok());
@@ -263,11 +274,11 @@ proptest! {
 }
 
 fn has_eof_offset_record(raw: &[u8]) -> bool {
-    let Some(mut rest) = raw.strip_prefix(b"PATCH") else {
+    let Some(mut rest) = raw.strip_prefix(&MAGIC_HEADER) else {
         return false;
     };
     while let Some((&offset, after_offset)) = rest.split_first_chunk::<3>() {
-        if offset == *b"EOF" {
+        if offset == EOF_MARKER {
             if after_offset.is_empty() || after_offset.len() == 3 {
                 return false;
             }
@@ -287,7 +298,7 @@ fn has_eof_offset_record(raw: &[u8]) -> bool {
 }
 
 fn regular_only_encoded_len(source: &[u8], target: &[u8]) -> usize {
-    let mut total = b"PATCH".len().saturating_add(b"EOF".len());
+    let mut total = MAGIC_HEADER.len().saturating_add(EOF_MARKER.len());
     if target.len() < source.len() {
         total = total.saturating_add(3);
     }
@@ -325,4 +336,8 @@ fn rom_with_runs_strategy() -> impl Strategy<Value = Vec<u8>> {
         (any::<u8>(), 4_usize..=40).prop_map(|(byte, len)| vec![byte; len]),
     ];
     vec(segment, 0..=8).prop_map(|segments| segments.concat())
+}
+
+fn to_usize(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }

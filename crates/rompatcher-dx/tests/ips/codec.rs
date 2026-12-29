@@ -23,7 +23,8 @@ proptest! {
 
     #[test]
     fn decode_rejects_one_or_two_byte_trailer(trailer in vec(any::<u8>(), 1..=2)) {
-        let mut raw = b"PATCHEOF".to_vec();
+        let mut raw = MAGIC_HEADER.to_vec();
+        raw.extend_from_slice(&EOF_MARKER);
         raw.extend_from_slice(&trailer);
         prop_assert!(decode(&raw).is_err());
     }
@@ -33,8 +34,8 @@ proptest! {
         offset in offset_bytes_strategy(),
         body in vec(any::<u8>(), 0..=2),
     ) {
-        prop_assume!(offset != *b"EOF" || body.len() != 1);
-        let mut raw = b"PATCH".to_vec();
+        prop_assume!(offset != EOF_MARKER || body.len() != 1);
+        let mut raw = MAGIC_HEADER.to_vec();
         raw.extend_from_slice(&offset);
         raw.extend_from_slice(&[0x00, 0x00]);
         raw.extend_from_slice(&body);
@@ -43,19 +44,20 @@ proptest! {
 
     #[test]
     fn decode_rejects_zero_length_rle(offset in offset_bytes_strategy(), value in any::<u8>()) {
-        let mut raw = b"PATCH".to_vec();
+        let mut raw = MAGIC_HEADER.to_vec();
         raw.extend_from_slice(&offset);
         raw.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, value]);
-        raw.extend_from_slice(b"EOF");
+        raw.extend_from_slice(&EOF_MARKER);
         prop_assert!(decode(&raw).is_err());
     }
 }
 
 fn offset_bytes_strategy() -> impl Strategy<Value = [u8; 3]> {
+    let [_, max_hi, max_mid, max_lo] = MAX_OFFSET.to_be_bytes();
     prop_oneof![
-        1 => Just(*b"EOF"),
+        1 => Just(EOF_MARKER),
         1 => Just([0x00, 0x00, 0x00]),
-        1 => Just([0xFF, 0xFF, 0xFF]),
+        1 => Just([max_hi, max_mid, max_lo]),
         7 => any::<[u8; 3]>(),
     ]
 }
@@ -66,12 +68,12 @@ fn record_bytes_strategy() -> impl Strategy<Value = Vec<u8>> {
             let mut bytes =
                 Vec::with_capacity(offset.len().saturating_add(2).saturating_add(payload.len()));
             bytes.extend_from_slice(&offset);
-            let len = u16::try_from(payload.len()).unwrap_or(u16::MAX);
+            let len = u16::try_from(payload.len()).unwrap_or(MAX_RECORD_LEN);
             bytes.extend_from_slice(&len.to_be_bytes());
             bytes.extend_from_slice(&payload);
             bytes
         });
-    let rle = (offset_bytes_strategy(), 1_u16..=u16::MAX, any::<u8>()).prop_map(
+    let rle = (offset_bytes_strategy(), 1_u16..=MAX_RECORD_LEN, any::<u8>()).prop_map(
         |(offset, size, value)| {
             let mut bytes = Vec::with_capacity(8);
             bytes.extend_from_slice(&offset);
@@ -90,11 +92,11 @@ fn valid_patch_bytes_strategy() -> impl Strategy<Value = Vec<u8>> {
         option::of(offset_bytes_strategy()),
     )
         .prop_map(|(records, truncate)| {
-            let mut bytes = b"PATCH".to_vec();
+            let mut bytes = MAGIC_HEADER.to_vec();
             for record in records {
                 bytes.extend_from_slice(&record);
             }
-            bytes.extend_from_slice(b"EOF");
+            bytes.extend_from_slice(&EOF_MARKER);
             if let Some(trailer) = truncate {
                 bytes.extend_from_slice(&trailer);
             }

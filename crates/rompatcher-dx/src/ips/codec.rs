@@ -1,7 +1,9 @@
 use std::num::{NonZeroU16, NonZeroUsize};
 
 use super::model::{Offset, Payload, Record};
-use super::{EOF_MARKER, EOF_OFFSET, MAGIC, Patch, PatchError, REGULAR_HEADER_LEN, RLE_RECORD_LEN};
+use super::{
+    EOF_MARKER, EOF_OFFSET, MAGIC_HEADER, Patch, PatchError, REGULAR_HEADER_LEN, RLE_RECORD_LEN,
+};
 
 const RLE_TAG: [u8; 2] = [0, 0];
 const TRUNCATE_LEN: usize = 3;
@@ -18,7 +20,7 @@ pub fn encode(patch: &Patch) -> Result<Vec<u8>, PatchError> {
         return Err(PatchError::CapacityExceeded);
     }
 
-    output.extend_from_slice(&MAGIC);
+    output.extend_from_slice(&MAGIC_HEADER);
     patch
         .records()
         .iter()
@@ -37,7 +39,9 @@ pub fn encode(patch: &Patch) -> Result<Vec<u8>, PatchError> {
 ///
 /// Returns a [`PatchError`] if `raw` is not a valid IPS patch.
 pub fn decode(raw: &[u8]) -> Result<Patch, PatchError> {
-    let mut rest = raw.strip_prefix(&MAGIC).ok_or(PatchError::InvalidHeader)?;
+    let mut rest = raw
+        .strip_prefix(&MAGIC_HEADER)
+        .ok_or(PatchError::InvalidHeader)?;
     let mut records = Vec::new();
 
     loop {
@@ -88,7 +92,7 @@ fn encode_record(record: &Record, output: &mut Vec<u8>) {
 
 fn encoded_len(patch: &Patch) -> Option<usize> {
     let trailer_len = patch.truncate().map_or(0, |_| TRUNCATE_LEN);
-    let framing_len = MAGIC
+    let framing_len = MAGIC_HEADER
         .len()
         .checked_add(EOF_MARKER.len())?
         .checked_add(trailer_len)?;
