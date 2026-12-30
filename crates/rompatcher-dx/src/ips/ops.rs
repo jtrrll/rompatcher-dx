@@ -223,6 +223,7 @@ fn check_expressible(source: &[u8], target: &[u8]) -> (result: Result<
         invariant
             max_end_usize == MAX_END,
             MAX_END <= check_idx,
+            check_idx > MAX_END ==> check_idx <= source@.len(),
             forall|i: int|
                 MAX_END <= i < check_idx && i < target@.len() ==> i < source@.len()
                     && source@[i] == (#[trigger] target@[i]),

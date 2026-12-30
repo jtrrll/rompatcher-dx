@@ -2,6 +2,8 @@ use std::num::NonZeroU16;
 
 use vstd::prelude::*;
 use vstd::slice::slice_to_vec;
+#[cfg(verus_only)]
+use vstd::std_specs::convert::TryFromSpecImpl;
 
 #[cfg(verus_only)]
 use super::model::spec_records;
@@ -20,6 +22,88 @@ use super::{MAX_OFFSET, MAX_RECORD_LEN};
 verus! {
 
 const TRUNCATE_LEN: usize = 3;
+
+#[cfg(verus_only)]
+impl TryFromSpecImpl<&[u8]> for Patch {
+    open spec fn obeys_try_from_spec() -> bool {
+        false
+    }
+
+    open spec fn try_from_spec(_raw: &[u8]) -> Result<Self, PatchError> {
+        arbitrary()
+    }
+}
+
+#[cfg(verus_only)]
+impl TryFromSpecImpl<&Patch> for Vec<u8> {
+    open spec fn obeys_try_from_spec() -> bool {
+        false
+    }
+
+    open spec fn try_from_spec(_patch: &Patch) -> Result<Self, PatchError> {
+        arbitrary()
+    }
+}
+
+#[cfg(verus_only)]
+impl TryFromSpecImpl<Patch> for Vec<u8> {
+    open spec fn obeys_try_from_spec() -> bool {
+        false
+    }
+
+    open spec fn try_from_spec(_patch: Patch) -> Result<Self, PatchError> {
+        arbitrary()
+    }
+}
+
+impl TryFrom<&[u8]> for Patch {
+    type Error = PatchError;
+
+    fn try_from(raw: &[u8]) -> (result: Result<Self, Self::Error>)
+        ensures
+            match result {
+                Ok(patch) => {
+                    &&& patch@.well_formed()
+                    &&& spec_encode(patch@) =~= raw@
+                    &&& forall|other: SpecPatch|
+                        #[trigger] other.well_formed() && spec_encode(other) =~= raw@
+                            ==> other == patch@
+                }
+                Err(_) => forall|patch: SpecPatch|
+                    #[trigger] patch.well_formed() ==> spec_encode(patch) != raw@,
+            },
+    {
+        decode(raw)
+    }
+}
+
+impl TryFrom<&Patch> for Vec<u8> {
+    type Error = PatchError;
+
+    fn try_from(patch: &Patch) -> (result: Result<Self, Self::Error>)
+        ensures
+            match result {
+                Ok(bytes) => bytes@ =~= spec_encode(patch@),
+                Err(_) => spec_encode(patch@).len() > isize::MAX,
+            },
+    {
+        encode(patch)
+    }
+}
+
+impl TryFrom<Patch> for Vec<u8> {
+    type Error = PatchError;
+
+    fn try_from(patch: Patch) -> (result: Result<Self, Self::Error>)
+        ensures
+            match result {
+                Ok(bytes) => bytes@ =~= spec_encode(patch@),
+                Err(_) => spec_encode(patch@).len() > isize::MAX,
+            },
+    {
+        encode(&patch)
+    }
+}
 
 /// Encodes a well-formed IPS patch to bytes.
 ///

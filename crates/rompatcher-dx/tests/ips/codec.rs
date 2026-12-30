@@ -1,8 +1,36 @@
+use std::error::Error;
+use std::fmt::{Debug, Display};
+use std::hash::Hash;
+
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
 
 use rompatcher_dx::ips::*;
+
+#[test]
+fn patch_implements_common_traits() {
+    const fn assert_patch_traits<T>()
+    where
+        T: Debug + Default + Clone + PartialEq + Eq + Hash + Send + Sync + Unpin,
+    {
+    }
+    const fn assert_error_traits<T>()
+    where
+        T: Debug + Display + Error + Clone + Copy + PartialEq + Eq + Hash + Send + Sync + Unpin,
+    {
+    }
+    assert_patch_traits::<Patch>();
+    assert_error_traits::<PatchError>();
+
+    let empty = Patch::default();
+    let mut expected = MAGIC_HEADER.to_vec();
+    expected.extend_from_slice(&EOF_MARKER);
+    assert_eq!(apply(b"rom", &empty), Ok(b"rom".to_vec()));
+    assert_eq!(Vec::<u8>::try_from(&empty), Ok(expected.clone()));
+    assert_eq!(Patch::try_from(expected.as_slice()), Ok(empty.clone()));
+    assert_eq!(Vec::<u8>::try_from(empty), Ok(expected));
+}
 
 proptest! {
     #[test]

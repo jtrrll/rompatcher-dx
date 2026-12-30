@@ -35,6 +35,23 @@ impl View for Patch {
     }
 }
 
+impl Default for Patch {
+    fn default() -> (patch: Self)
+        ensures
+            patch@ == (SpecPatch {
+                records: Seq::empty(),
+                truncate: None,
+            }),
+            patch@.well_formed(),
+    {
+        let patch = Self::new(Vec::new(), None);
+        proof {
+            assert(patch@.records =~= Seq::empty());
+        }
+        patch
+    }
+}
+
 impl Patch {
     pub(super) proof fn lemma_well_formed(tracked &self)
         ensures
