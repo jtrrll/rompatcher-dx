@@ -848,7 +848,13 @@ proof fn lemma_decode_step(
                 tail.skip(step_len as int),
                 spec_encode_tail(rest_patch),
             );
-            assert(spec_encode_tail(rest_patch) =~= tail.skip(step_len as int));
+            assert(rest_patch.well_formed()) by {
+                assert forall|i: int|
+                    0 <= i < rest_patch.records.len() implies (#[trigger] rest_patch.records[i]).well_formed() by {
+                    assert(rest_patch.records[i] == patch.records[i + 1]);
+                };
+            };
+            assert(spec_encode_tail(rest_patch) =~= raw.skip(next_pos));
         }
     }
 }
