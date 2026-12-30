@@ -3,24 +3,28 @@ use vstd::prelude::*;
 use crate::crc32::crc32;
 #[cfg(verus_only)]
 use crate::crc32::spec_crc32;
+use crate::vlv::{encode_vlv, vlv_encoded_len};
 #[cfg(verus_only)]
-use crate::vlv::lemma_encode_vlv_len_bounds;
+use crate::vlv::{lemma_encode_vlv_len_bounds, spec_encode_vlv};
 
 #[cfg(verus_only)]
 use super::MAX_VLV;
-use super::codec::encode;
+use super::codec::push_u32_le;
 use super::error::PatchError;
-use super::model::{Patch, Record};
+use super::model::Patch;
 #[cfg(verus_only)]
-use super::model::{lemma_records_well_formed_push, spec_records, spec_records_end_pos};
+use super::model::{lemma_records_well_formed_push, spec_records_end_pos};
 #[cfg(verus_only)]
 use super::spec::{
     SpecPatch, SpecRecord, spec_apply, spec_apply_record, spec_apply_records, spec_encode,
-    spec_encode_records, spec_max_size, spec_pad, spec_records_well_formed,
+    spec_encode_record, spec_encode_records, spec_encode_u32_le, spec_encode_without_patch_crc,
+    spec_max_size, spec_pad, spec_records_well_formed,
 };
-use super::{isize_max_usize, usize_to_u128};
+use super::{FOOTER_LEN, MAGIC_HEADER, MIN_PATCH_LEN, isize_max_usize, usize_to_u128};
 
 verus! {
+
+const TERMINATOR_AND_FOOTER_LEN: usize = 1 + FOOTER_LEN;
 
 /// Worst-case wire byte length upper bound for the minimal patch emitted by [`create`].
 pub open spec fn spec_create_size_bound(source: Seq<u8>, target: Seq<u8>) -> nat {
@@ -109,72 +113,80 @@ pub fn apply(input: &[u8], patch: &Patch) -> (result: Result<Vec<u8>, PatchError
     Ok(output)
 }
 
-fn apply_record(output: &mut [u8], pos: u128, record: &Record) -> (next_pos: u128)
+fn apply_record(output: &mut [u8], pos: u128, skip: u64, xor_bytes: &[u8]) -> (next_pos: u128)
     requires
-        (pos as nat) + record.spec_view().skip + record.spec_view().xor_bytes.len() <= u64::MAX,
+        (pos as nat) + (skip as nat) + xor_bytes@.len() <= u64::MAX,
     ensures
-        final(output)@ =~= spec_apply_record(old(output)@, pos as nat, record.spec_view()),
-        next_pos as nat == (pos as nat) + record.spec_view().skip
-            + record.spec_view().xor_bytes.len() + 1,
+        final(output)@ =~= spec_apply_record(
+            old(output)@,
+            pos as nat,
+            SpecRecord {
+                skip: skip as nat,
+                xor_bytes: xor_bytes@,
+            },
+        ),
+        next_pos as nat == (pos as nat) + (skip as nat) + xor_bytes@.len() + 1,
 {
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "Verus proves pos + record.skip() <= u64::MAX < u128::MAX"
+        reason = "Verus proves pos + skip <= u64::MAX < u128::MAX"
     )]
-    let start = pos + u128::from(record.skip());
-    let xor_bytes = record.xor_bytes();
+    let start = pos + u128::from(skip);
     let output_len = output.len();
     let output_len_u128 = usize_to_u128(output_len);
-    let ghost before_record = old(output)@;
 
-    let mut idx: usize = 0;
-    let mut write_pos = start;
-    while idx < xor_bytes.len()
-        invariant
-            idx <= xor_bytes@.len(),
-            write_pos == start + (idx as u128),
-            (start as nat) + xor_bytes@.len() <= u64::MAX,
-            output@.len() == output_len,
-            output_len_u128 as nat == output_len as nat,
-            before_record.len() == output_len,
-            forall|i: int|
-                0 <= i < output_len ==> #[trigger] output@[i] == if start <= i < start + idx {
-                    before_record[i] ^ xor_bytes@[i - start]
-                } else {
-                    before_record[i]
-                },
-        decreases xor_bytes@.len() - idx,
-    {
-        if write_pos < output_len_u128 {
-            #[expect(
-                clippy::as_conversions,
-                reason = "Verus proves write_pos < output_len <= usize::MAX"
-            )]
-            let out_idx = write_pos as usize;
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "Verus proves out_idx < output.len() and idx < xor_bytes.len()"
-            )]
-            {
-                output[out_idx] ^= xor_bytes[idx];
-            }
-        }
+    if start < output_len_u128 {
+        #[expect(
+            clippy::as_conversions,
+            reason = "Verus proves start < output_len <= usize::MAX"
+        )]
+        let start_usize = start as usize;
         #[expect(
             clippy::arithmetic_side_effects,
-            reason = "Verus proves idx < xor_bytes.len() <= usize::MAX and write_pos < u64::MAX"
+            reason = "Verus proves start_usize < output_len"
         )]
+        let avail = output_len - start_usize;
+        let write_len = if xor_bytes.len() < avail {
+            xor_bytes.len()
+        } else {
+            avail
+        };
+        let ghost before_record = old(output)@;
+        let mut idx: usize = 0;
+        while idx < write_len
+            invariant
+                idx <= write_len <= xor_bytes@.len(),
+                start_usize + write_len <= output_len,
+                output@.len() == output_len,
+                before_record.len() == output_len,
+                forall|i: int|
+                    0 <= i < output_len ==> #[trigger] output@[i] == if start_usize <= i
+                        < start_usize + idx {
+                        before_record[i] ^ xor_bytes@[i - start_usize]
+                    } else {
+                        before_record[i]
+                    },
+            decreases write_len - idx,
         {
-            write_pos += 1;
-            idx += 1;
+            #[expect(
+                clippy::arithmetic_side_effects,
+                clippy::indexing_slicing,
+                reason = "Verus proves start_usize + idx < output.len() and idx < xor_bytes.len()"
+            )]
+            {
+                output[start_usize + idx] ^= xor_bytes[idx];
+                idx += 1;
+            }
         }
     }
 
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "Verus proves write_pos <= u64::MAX so +1 fits in u128"
+        reason = "Verus proves start + xor_bytes.len() <= u64::MAX so +1 fits in u128"
     )]
-    let next_pos = write_pos + 1;
-    next_pos
+    {
+        start + usize_to_u128(xor_bytes.len()) + 1
+    }
 }
 
 fn apply_records(output: &mut [u8], patch: &Patch)
@@ -184,21 +196,22 @@ fn apply_records(output: &mut [u8], patch: &Patch)
     proof {
         patch.lemma_well_formed();
     }
-    let records = patch.records();
+    let count = patch.record_count();
     let mut pos: u128 = 0;
     let mut idx: usize = 0;
     let ghost init_seq = old(output)@;
 
     proof {
-        assert(spec_records(records@).skip(0) =~= spec_records(records@));
+        assert(patch@.records.skip(0) =~= patch@.records);
     }
 
-    while idx < records.len()
+    while idx < count
         invariant
-            idx <= records@.len(),
+            idx <= patch@.records.len(),
+            count == patch@.records.len(),
             patch@.well_formed(),
             spec_records_well_formed(
-                spec_records(records@).skip(idx as int),
+                patch@.records.skip(idx as int),
                 pos as nat,
                 patch@.max_size(),
             ),
@@ -206,25 +219,22 @@ fn apply_records(output: &mut [u8], patch: &Patch)
             spec_apply_records(init_seq, 0, patch@.records) =~= spec_apply_records(
                 output@,
                 pos as nat,
-                spec_records(records@).skip(idx as int),
+                patch@.records.skip(idx as int),
             ),
-        decreases records@.len() - idx,
+        decreases count - idx,
     {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "Verus proves idx < records.len()"
-        )]
-        let record = &records[idx];
-        let ghost rem = spec_records(records@).skip(idx as int);
+        let skip = patch.record_skip(idx);
+        let xor_bytes = patch.record_xor_bytes(idx);
+        let ghost rem = patch@.records.skip(idx as int);
         proof {
             assert(rem.len() > 0);
-            assert(rem[0] == record.spec_view());
-            assert(rem.skip(1) =~= spec_records(records@).skip((idx + 1) as int));
+            assert(rem[0] == (SpecRecord { skip: skip as nat, xor_bytes: xor_bytes@ }));
+            assert(rem.skip(1) =~= patch@.records.skip((idx + 1) as int));
         }
-        pos = apply_record(output, pos, record);
+        pos = apply_record(output, pos, skip, xor_bytes);
         #[expect(
             clippy::arithmetic_side_effects,
-            reason = "Verus proves idx < records.len() <= usize::MAX"
+            reason = "Verus proves idx < count <= usize::MAX"
         )]
         {
             idx += 1;
@@ -232,141 +242,8 @@ fn apply_records(output: &mut [u8], patch: &Patch)
     }
 
     proof {
-        assert(spec_records(records@).skip(records@.len() as int) =~= Seq::empty());
+        assert(patch@.records.skip(patch@.records.len() as int) =~= Seq::empty());
     };
-}
-
-fn build_diff_records(source: &[u8], target: &[u8]) -> (records: Vec<Record>)
-    requires
-        spec_expressible(source@, target@),
-    ensures
-        spec_records_well_formed(
-            spec_records(records@),
-            0,
-            spec_max_size(source@.len(), target@.len()),
-        ),
-        spec_records(records@).all(|r: SpecRecord| r.xor_bytes.len() > 0),
-        spec_encode_records(spec_records(records@)).len() <= 2 * spec_max_size(
-            source@.len(),
-            target@.len(),
-        ) + 2,
-        spec_apply_records(
-            Seq::new(target@.len(), |i: int| spec_pad(source@, i)),
-            0,
-            spec_records(records@),
-        ) =~= target@,
-        spec_apply_records(
-            Seq::new(source@.len(), |i: int| spec_pad(target@, i)),
-            0,
-            spec_records(records@),
-        ) =~= source@,
-{
-    let max_size = if source.len() >= target.len() {
-        source.len()
-    } else {
-        target.len()
-    };
-    let max_size_u128 = usize_to_u128(max_size);
-
-    let ghost init_fwd = Seq::new(target@.len(), |i: int| spec_pad(source@, i));
-    let ghost init_rev = Seq::new(source@.len(), |i: int| spec_pad(target@, i));
-
-    let mut records: Vec<Record> = Vec::new();
-    let mut cursor: u128 = 0;
-
-    proof {
-        assert(spec_records(records@) =~= Seq::empty());
-        assert(spec_encode_records(spec_records(records@)) =~= Seq::empty());
-        assert(spec_apply_records(init_fwd, 0, spec_records(records@)) =~= init_fwd);
-        assert(spec_apply_records(init_rev, 0, spec_records(records@)) =~= init_rev);
-    }
-
-    while cursor < max_size_u128
-        invariant_except_break
-            cursor as nat == spec_records_end_pos(spec_records(records@), 0),
-            forall|i: int|
-                0 <= i < target@.len() ==> (#[trigger] spec_apply_records(
-                    init_fwd,
-                    0,
-                    spec_records(records@),
-                )[i]) == if i < cursor {
-                    target@[i]
-                } else {
-                    spec_pad(source@, i)
-                },
-            forall|i: int|
-                0 <= i < source@.len() ==> (#[trigger] spec_apply_records(
-                    init_rev,
-                    0,
-                    spec_records(records@),
-                )[i]) == if i < cursor {
-                    source@[i]
-                } else {
-                    spec_pad(target@, i)
-                },
-        invariant
-            max_size == spec_max_size(source@.len(), target@.len()),
-            max_size_u128 as nat == max_size as nat,
-            max_size <= MAX_VLV,
-            cursor <= max_size_u128 + 1,
-            spec_records_well_formed(spec_records(records@), 0, max_size as nat),
-            spec_records(records@).all(|r: SpecRecord| r.xor_bytes.len() > 0),
-            spec_encode_records(spec_records(records@)).len() <= 2 * (cursor as nat),
-            spec_apply_records(init_fwd, 0, spec_records(records@)).len() == target@.len(),
-            spec_apply_records(init_rev, 0, spec_records(records@)).len() == source@.len(),
-        ensures
-            spec_apply_records(init_fwd, 0, spec_records(records@)) =~= target@,
-            spec_apply_records(init_rev, 0, spec_records(records@)) =~= source@,
-        decreases (max_size_u128 + 1) - cursor,
-    {
-        #[expect(
-            clippy::as_conversions,
-            reason = "Verus proves cursor < max_size <= usize::MAX"
-        )]
-        let start_from = cursor as usize;
-        let Some((record, end)) = next_diff_record(source, target, max_size, start_from) else {
-            proof {
-                lemma_diff_finish(
-                    source@,
-                    target@,
-                    init_fwd,
-                    init_rev,
-                    spec_records(records@),
-                    cursor as nat,
-                    max_size as nat,
-                );
-            }
-            break;
-        };
-
-        let ghost old_records = spec_records(records@);
-        let ghost spec_r = record.spec_view();
-        records.push(record);
-        #[expect(
-            clippy::arithmetic_side_effects,
-            reason = "Verus proves end <= max_size <= u64::MAX so +1 fits in u128"
-        )]
-        let next_cursor = usize_to_u128(end) + 1;
-
-        proof {
-            lemma_diff_step(
-                source@,
-                target@,
-                init_fwd,
-                init_rev,
-                old_records,
-                spec_records(records@),
-                spec_r,
-                cursor as nat,
-                end as nat,
-                max_size as nat,
-            );
-        }
-
-        cursor = next_cursor;
-    }
-
-    records
 }
 
 /// Creates a minimal reversible UPS patch transforming `source` into `target` (and vice versa).
@@ -400,20 +277,322 @@ pub fn create(source: &[u8], target: &[u8]) -> (result: Result<Vec<u8>, PatchErr
         return Err(PatchError::CapacityExceeded);
     };
 
-    let records = build_diff_records(source, target);
+    let mut out = Vec::with_capacity(MIN_PATCH_LEN);
+    out.extend_from_slice(&MAGIC_HEADER);
+    encode_vlv(source_size, &mut out);
+    encode_vlv(target_size, &mut out);
+    let ghost header_prefix = out@;
+
+    stream_diff_records(source, target, &mut out)?;
+    let ghost after_records = out@;
+
     let source_crc32 = crc32(source);
     let target_crc32 = crc32(target);
-    let patch = Patch::new(source_size, target_size, records, source_crc32, target_crc32);
+    push_u32_le(&mut out, source_crc32);
+    push_u32_le(&mut out, target_crc32);
+    let ghost body_out = out@;
+    let patch_crc = crc32(&out);
+    push_u32_le(&mut out, patch_crc);
 
     proof {
-        lemma_encode_vlv_len_bounds(source_size as nat);
-        lemma_encode_vlv_len_bounds(target_size as nat);
-        assert(spec_encode(patch@).len() <= spec_create_size_bound(source@, target@));
-        assert(spec_apply(source@, patch@) == Some(target@));
-        assert(spec_apply(target@, patch@) == Some(source@));
+        let records = choose|records: Seq<SpecRecord>| #[trigger] spec_stream_records_valid(
+            source@,
+            target@,
+            header_prefix,
+            after_records,
+            records,
+        );
+        let patch = SpecPatch {
+            source_size: source@.len(),
+            target_size: target@.len(),
+            records,
+            source_crc32,
+            target_crc32,
+        };
+        assert(patch.well_formed());
+        assert(body_out =~= after_records + spec_encode_u32_le(source_crc32) + spec_encode_u32_le(
+            target_crc32,
+        ));
+        assert(body_out =~= spec_encode_without_patch_crc(patch));
+        assert(patch_crc == spec_crc32(body_out));
+        assert(out@ =~= body_out + spec_encode_u32_le(patch_crc));
+        assert(spec_encode(patch) =~= out@);
+        assert(spec_init_rom(source@, target@.len()) =~= Seq::new(
+            target@.len(),
+            |i: int| spec_pad(source@, i),
+        ));
+        assert(spec_init_rom(target@, source@.len()) =~= Seq::new(
+            source@.len(),
+            |i: int| spec_pad(target@, i),
+        ));
+        assert(spec_apply(source@, patch) == Some(target@));
+        assert(spec_apply(target@, patch) == Some(source@));
     }
 
-    encode(&patch)
+    Ok(out)
+}
+
+fn emit_xor_bytes(
+    source: &[u8],
+    target: &[u8],
+    min_len: usize,
+    start: usize,
+    end: usize,
+    out: &mut Vec<u8>,
+)
+    requires
+        min_len == if source@.len() <= target@.len() {
+            source@.len()
+        } else {
+            target@.len()
+        },
+        start < end <= spec_max_size(source@.len(), target@.len()),
+    ensures
+        final(out)@ =~= old(out)@ + Seq::new(
+            (end - start) as nat,
+            |k: int| spec_pad(source@, start + k) ^ spec_pad(target@, start + k),
+        ),
+{
+    let ghost base = old(out)@;
+    let overlap_end = if end < min_len {
+        end
+    } else {
+        min_len
+    };
+    let mut idx = start;
+    while idx < overlap_end
+        invariant
+            start <= idx <= end,
+            idx <= min_len ==> idx <= overlap_end,
+            overlap_end == if end < min_len {
+                end as nat
+            } else {
+                min_len as nat
+            },
+            min_len <= source@.len() && min_len <= target@.len(),
+            out@.len() == base.len() + (idx - start),
+            out@.take(base.len() as int) =~= base,
+            forall|k: int|
+                0 <= k < (idx - start) ==> #[trigger] out@[base.len() + k] == (spec_pad(
+                    source@,
+                    start + k,
+                ) ^ spec_pad(target@, start + k)),
+        decreases overlap_end - idx,
+    {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves idx < overlap_end <= min_len <= source.len() and target.len()"
+        )]
+        let diff = source[idx] ^ target[idx];
+        out.push(diff);
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "Verus proves idx < overlap_end <= usize::MAX"
+        )]
+        {
+            idx += 1;
+        }
+    }
+
+    let ghost after_overlap = out@;
+    if idx < end {
+        let longer = if source.len() >= target.len() {
+            source
+        } else {
+            target
+        };
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves min_len <= idx < end <= max_size == longer.len()"
+        )]
+        out.extend_from_slice(&longer[idx..end]);
+    }
+
+    proof {
+        let expected = base + Seq::new(
+            (end - start) as nat,
+            |k: int| spec_pad(source@, start + k) ^ spec_pad(target@, start + k),
+        );
+        assert(out@.len() == expected.len());
+        assert forall|j: int| 0 <= j < out@.len() implies #[trigger] out@[j] == expected[j] by {
+            if j < base.len() {
+                assert(out@[j] == after_overlap[j]);
+                assert(after_overlap[j] == base[j]);
+            } else if j < after_overlap.len() {
+                let k = j - base.len();
+                assert(out@[j] == after_overlap[base.len() + k]);
+            } else {
+                let k = j - base.len();
+                let pos = start + k;
+                let longer = if source@.len() >= target@.len() {
+                    source@
+                } else {
+                    target@
+                };
+                let lb = longer[pos];
+                assert((lb ^ 0_u8) == lb && (0_u8 ^ lb) == lb) by (bit_vector);
+            }
+        };
+    };
+}
+
+const fn scan_diff_end(
+    source: &[u8],
+    target: &[u8],
+    min_len: usize,
+    max_size: usize,
+    start: usize,
+) -> (end: usize)
+    requires
+        min_len == if source@.len() <= target@.len() {
+            source@.len()
+        } else {
+            target@.len()
+        },
+        max_size == spec_max_size(source@.len(), target@.len()),
+        start < max_size,
+        spec_pad(source@, start as int) != spec_pad(target@, start as int),
+    ensures
+        start < end <= max_size,
+        end < max_size ==> spec_pad(source@, end as int) == spec_pad(target@, end as int),
+        forall|i: int| (start as int) <= i < end ==> spec_pad(source@, i) != spec_pad(target@, i),
+{
+    let mut end = start;
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves end < min_len <= source.len() and target.len()"
+    )]
+    while end < min_len && source[end] != target[end]
+        invariant
+            start <= end <= max_size,
+            min_len <= source@.len() && min_len <= target@.len() && min_len <= max_size,
+            forall|i: int|
+                (start as int) <= i < end ==> spec_pad(source@, i) != spec_pad(target@, i),
+        decreases min_len - end,
+    {
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "Verus proves end < min_len <= usize::MAX"
+        )]
+        {
+            end += 1;
+        }
+    }
+
+    if end >= min_len {
+        let longer = if source.len() >= target.len() {
+            source
+        } else {
+            target
+        };
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves end < max_size == longer.len()"
+        )]
+        while end < max_size && longer[end] != 0
+            invariant
+                start <= end <= max_size,
+                min_len <= end,
+                longer@.len() == max_size,
+                forall|i: int|
+                    (min_len as int) <= i < max_size ==> (spec_pad(source@, i) != spec_pad(
+                        target@,
+                        i,
+                    ) <==> longer@[i] != 0_u8),
+                forall|i: int|
+                    (start as int) <= i < end ==> spec_pad(source@, i) != spec_pad(target@, i),
+            decreases max_size - end,
+        {
+            #[expect(
+                clippy::arithmetic_side_effects,
+                reason = "Verus proves end < max_size <= usize::MAX"
+            )]
+            {
+                end += 1;
+            }
+        }
+    }
+
+    end
+}
+
+const fn scan_diff_start(
+    source: &[u8],
+    target: &[u8],
+    min_len: usize,
+    max_size: usize,
+    cursor: usize,
+) -> (start: usize)
+    requires
+        min_len == if source@.len() <= target@.len() {
+            source@.len()
+        } else {
+            target@.len()
+        },
+        max_size == spec_max_size(source@.len(), target@.len()),
+        cursor < max_size,
+    ensures
+        cursor <= start <= max_size,
+        forall|i: int| (cursor as int) <= i < start ==> spec_pad(source@, i) == spec_pad(target@, i),
+        start < max_size ==> spec_pad(source@, start as int) != spec_pad(target@, start as int),
+{
+    let mut start = cursor;
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves start < min_len <= source.len() and target.len()"
+    )]
+    while start < min_len && source[start] == target[start]
+        invariant
+            cursor <= start <= max_size,
+            min_len <= source@.len() && min_len <= target@.len() && min_len <= max_size,
+            forall|i: int|
+                (cursor as int) <= i < start ==> spec_pad(source@, i) == spec_pad(target@, i),
+        decreases min_len - start,
+    {
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "Verus proves start < min_len <= usize::MAX"
+        )]
+        {
+            start += 1;
+        }
+    }
+
+    if start >= min_len {
+        let longer = if source.len() >= target.len() {
+            source
+        } else {
+            target
+        };
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves start < max_size == longer.len()"
+        )]
+        while start < max_size && longer[start] == 0
+            invariant
+                cursor <= start <= max_size,
+                min_len <= start,
+                longer@.len() == max_size,
+                forall|i: int|
+                    (min_len as int) <= i < max_size ==> (spec_pad(source@, i) == spec_pad(
+                        target@,
+                        i,
+                    ) <==> longer@[i] == 0_u8),
+                forall|i: int|
+                    (cursor as int) <= i < start ==> spec_pad(source@, i) == spec_pad(target@, i),
+            decreases max_size - start,
+        {
+            #[expect(
+                clippy::arithmetic_side_effects,
+                reason = "Verus proves start < max_size <= usize::MAX"
+            )]
+            {
+                start += 1;
+            }
+        }
+    }
+
+    start
 }
 
 fn init_output(input: &[u8], output_size: usize) -> (output: Vec<u8>)
@@ -431,19 +610,15 @@ fn init_output(input: &[u8], output_size: usize) -> (output: Vec<u8>)
         reason = "Verus proves copy_len <= input.len()"
     )]
     output.extend_from_slice(&input[..copy_len]);
-    while output.len() < output_size
-        invariant
-            copy_len <= output@.len() <= output_size,
-            copy_len <= input@.len(),
-            copy_len == if input@.len() < output_size {
-                input@.len()
-            } else {
-                output_size as nat
-            },
-            forall|i: int| 0 <= i < output@.len() ==> output@[i] == spec_pad(input@, i),
-        decreases output_size - output@.len(),
-    {
-        output.push(0);
+    let ghost copied = output@;
+    output.resize(output_size, 0);
+    proof {
+        assert forall|i: int| 0 <= i < output_size implies output@[i] == spec_pad(input@, i) by {
+            if i < copy_len {
+                assert(output@[i] == copied[i]);
+                assert(copied[i] == input@[i]);
+            }
+        };
     }
     output
 }
@@ -683,16 +858,16 @@ proof fn lemma_diff_step(
         cursor <= cursor + spec_r.skip < end <= max_size,
         new_records =~= old_records.push(spec_r),
         spec_r.xor_bytes.len() == end - (cursor + spec_r.skip),
-        forall|i: int| cursor <= i < cursor + spec_r.skip ==> spec_pad(source, i) == spec_pad(target, i),
+        forall|i: int|
+            cursor <= i < cursor + spec_r.skip ==> spec_pad(source, i) == spec_pad(target, i),
         end < max_size ==> spec_pad(source, end as int) == spec_pad(target, end as int),
+        forall|i: int|
+            cursor + spec_r.skip <= i < end ==> spec_pad(source, i) != spec_pad(target, i),
         forall|k: int|
-            0 <= k < spec_r.xor_bytes.len() ==> {
-                &&& spec_r.xor_bytes[k] == (spec_pad(source, cursor + spec_r.skip + k) ^ spec_pad(
-                    target,
-                    cursor + spec_r.skip + k,
-                ))
-                &&& spec_r.xor_bytes[k] != 0_u8
-            },
+            0 <= k < spec_r.xor_bytes.len() ==> spec_r.xor_bytes[k] == (spec_pad(
+                source,
+                cursor + spec_r.skip + k,
+            ) ^ spec_pad(target, cursor + spec_r.skip + k)),
         spec_records_well_formed(old_records, 0, max_size),
         cursor == spec_records_end_pos(old_records, 0),
         old_records.all(|r: SpecRecord| r.xor_bytes.len() > 0),
@@ -748,7 +923,14 @@ proof fn lemma_diff_step(
             },
 {
     let start = cursor + spec_r.skip;
-    assert(spec_r.xor_bytes.all(|b: u8| b != 0_u8));
+    assert(spec_r.xor_bytes.all(|b: u8| b != 0_u8)) by {
+        assert forall|k: int| 0 <= k < spec_r.xor_bytes.len() implies spec_r.xor_bytes[k]
+            != 0_u8 by {
+            let lhs = spec_pad(source, start + k);
+            let rhs = spec_pad(target, start + k);
+            assert(lhs != rhs ==> (lhs ^ rhs) != 0_u8) by (bit_vector);
+        };
+    };
     lemma_records_well_formed_push(old_records, 0, max_size, spec_r);
     assert(new_records.drop_last() =~= old_records);
     lemma_encode_vlv_len_bounds(spec_r.skip);
@@ -860,122 +1042,295 @@ pub proof fn lemma_spec_apply_reversible(input: Seq<u8>, output: Seq<u8>, patch:
     assert(reversed =~= input);
 }
 
-proof fn lemma_xor_nonzero(lhs: u8, rhs: u8)
-    requires
-        lhs != rhs,
+const fn fits_with_footer(current_len: usize, skip_len: usize, xor_len: usize) -> (fits: bool)
     ensures
-        (lhs ^ rhs) != 0_u8,
+        fits <==> (current_len as nat) + (skip_len as nat) + (xor_len as nat)
+            + (TERMINATOR_AND_FOOTER_LEN as nat) <= isize::MAX,
 {
-    assert(lhs != rhs ==> (lhs ^ rhs) != 0_u8) by (bit_vector);
+    let Some(after_skip) = current_len.checked_add(skip_len) else {
+        return false;
+    };
+    let Some(after_xor) = after_skip.checked_add(xor_len) else {
+        return false;
+    };
+    let Some(with_footer) = after_xor.checked_add(TERMINATOR_AND_FOOTER_LEN) else {
+        return false;
+    };
+    with_footer <= isize_max_usize()
 }
 
-fn next_diff_record(
+spec fn spec_diff_record(
+    source: Seq<u8>,
+    target: Seq<u8>,
+    start_from: nat,
+    start: nat,
+    end: nat,
+) -> SpecRecord {
+    SpecRecord {
+        skip: (start - start_from) as nat,
+        xor_bytes: Seq::new(
+            (end - start) as nat,
+            |k: int| spec_pad(source, start + k) ^ spec_pad(target, start + k),
+        ),
+    }
+}
+
+spec fn spec_min_size(a: nat, b: nat) -> nat {
+    if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+spec fn spec_stream_inv(
+    source: Seq<u8>,
+    target: Seq<u8>,
+    prefix: Seq<u8>,
+    out: Seq<u8>,
+    records: Seq<SpecRecord>,
+    cursor: nat,
+    min_len: usize,
+    max_size: usize,
+) -> bool {
+    &&& min_len == spec_min_size(source.len(), target.len())
+    &&& max_size == spec_max_size(source.len(), target.len())
+    &&& max_size <= MAX_VLV
+    &&& cursor <= max_size + 1
+    &&& prefix.len() <= 24
+    &&& out =~= prefix + spec_encode_records(records)
+    &&& spec_records_well_formed(records, 0, max_size as nat)
+    &&& records.all(|r: SpecRecord| r.xor_bytes.len() > 0)
+    &&& spec_encode_records(records).len() <= 2 * cursor
+    &&& spec_apply_records(spec_init_rom(source, target.len()), 0, records).len() == target.len()
+    &&& spec_apply_records(spec_init_rom(target, source.len()), 0, records).len() == source.len()
+}
+
+spec fn spec_stream_progress(
+    source: Seq<u8>,
+    target: Seq<u8>,
+    records: Seq<SpecRecord>,
+    cursor: nat,
+) -> bool {
+    let init_fwd = spec_init_rom(source, target.len());
+    let init_rev = spec_init_rom(target, source.len());
+    &&& cursor == spec_records_end_pos(records, 0)
+    &&& forall|i: int|
+        0 <= i < target.len() ==> (#[trigger] spec_apply_records(init_fwd, 0, records)[i]) == if i
+            < cursor {
+            target[i]
+        } else {
+            spec_pad(source, i)
+        }
+    &&& forall|i: int|
+        0 <= i < source.len() ==> (#[trigger] spec_apply_records(init_rev, 0, records)[i]) == if i
+            < cursor {
+            source[i]
+        } else {
+            spec_pad(target, i)
+        }
+}
+
+fn emit_diff_record(
     source: &[u8],
     target: &[u8],
-    max_size: usize,
-    cursor: usize,
-) -> (found: Option<(Record, usize)>)
+    min_len: usize,
+    start_from: usize,
+    start: usize,
+    end: usize,
+    out: &mut Vec<u8>,
+) -> (result: Result<(), PatchError>)
     requires
-        max_size == spec_max_size(source@.len(), target@.len()),
-        max_size <= MAX_VLV,
-        cursor < max_size,
+        min_len == if source@.len() <= target@.len() {
+            source@.len()
+        } else {
+            target@.len()
+        },
+        start_from <= start < end <= spec_max_size(source@.len(), target@.len()),
+        spec_max_size(source@.len(), target@.len()) <= MAX_VLV,
     ensures
-        match found {
-            None => forall|i: int|
-                (cursor as int) <= i < max_size ==> spec_pad(source@, i) == spec_pad(target@, i),
-            Some((record, end)) => {
-                let start = (cursor as nat) + record.spec_view().skip;
-                &&& (cursor as nat) <= start < (end as nat) <= (max_size as nat)
-                &&& record.spec_view().xor_bytes.len() == (end as nat) - start
-                &&& forall|i: int|
-                    (cursor as int) <= i < start ==> spec_pad(source@, i) == spec_pad(target@, i)
-                &&& end < max_size ==> spec_pad(source@, end as int) == spec_pad(
-                    target@,
-                    end as int,
-                )
-                &&& forall|k: int|
-                    0 <= k < record.spec_view().xor_bytes.len() ==> {
-                        &&& record.spec_view().xor_bytes[k] == (spec_pad(source@, start + k)
-                            ^ spec_pad(target@, start + k))
-                        &&& record.spec_view().xor_bytes[k] != 0_u8
-                    }
+        match result {
+            Ok(()) => {
+                let spec_r = SpecRecord {
+                    skip: (start - start_from) as nat,
+                    xor_bytes: Seq::new(
+                        (end - start) as nat,
+                        |k: int| spec_pad(source@, start + k) ^ spec_pad(target@, start + k),
+                    ),
+                };
+                final(out)@ =~= old(out)@ + spec_encode_record(spec_r)
+            }
+            Err(_) => {
+                let skip = (start - start_from) as nat;
+                old(out)@.len() + spec_encode_vlv(skip).len() + ((end - start) as nat) + (
+                    TERMINATOR_AND_FOOTER_LEN as nat
+                ) > isize::MAX
             }
         },
 {
-    let mut start = cursor;
-    while start < max_size && pad_byte(source, start) == pad_byte(target, start)
-        invariant
-            cursor <= start <= max_size,
-            forall|i: int|
-                (cursor as int) <= i < start ==> spec_pad(source@, i) == spec_pad(target@, i),
-        decreases max_size - start,
-    {
-        #[expect(
-            clippy::arithmetic_side_effects,
-            reason = "Verus proves start < max_size <= usize::MAX"
-        )]
-        {
-            start += 1;
-        }
-    }
-
-    if start == max_size {
-        return None;
-    }
-
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::as_conversions,
-        reason = "Verus proves cursor <= start < max_size <= u64::MAX"
+        reason = "Verus proves start_from <= start < end <= max_size <= u64::MAX"
     )]
-    let skip = (start - cursor) as u64;
-
-    let mut xor_bytes: Vec<u8> = Vec::new();
-    let mut end = start;
-    while end < max_size && pad_byte(source, end) != pad_byte(target, end)
-        invariant
-            start <= end <= max_size,
-            xor_bytes@.len() == end - start,
-            forall|k: int|
-                0 <= k < xor_bytes@.len() ==> {
-                    &&& xor_bytes@[k] == (spec_pad(source@, start + k) ^ spec_pad(
-                        target@,
-                        start + k,
-                    ))
-                    &&& xor_bytes@[k] != 0_u8
-                },
-        decreases max_size - end,
-    {
-        let diff = pad_byte(source, end) ^ pad_byte(target, end);
-        proof {
-            lemma_xor_nonzero(spec_pad(source@, end as int), spec_pad(target@, end as int));
-        }
-        xor_bytes.push(diff);
-        #[expect(
-            clippy::arithmetic_side_effects,
-            reason = "Verus proves end < max_size <= usize::MAX"
-        )]
-        {
-            end += 1;
-        }
+    let (skip, xor_len) = ((start - start_from) as u64, end - start);
+    let skip_len = vlv_encoded_len(skip);
+    if !fits_with_footer(out.len(), skip_len, xor_len) {
+        return Err(PatchError::CapacityExceeded);
     }
 
-    Some((Record::new(skip, xor_bytes), end))
+    encode_vlv(skip, out);
+    emit_xor_bytes(source, target, min_len, start, end, out);
+    out.push(0);
+    Ok(())
 }
 
-const fn pad_byte(bytes: &[u8], idx: usize) -> (byte: u8)
+spec fn spec_init_rom(input: Seq<u8>, len: nat) -> Seq<u8> {
+    Seq::new(len, |i: int| spec_pad(input, i))
+}
+
+spec fn spec_stream_records_valid(
+    source: Seq<u8>,
+    target: Seq<u8>,
+    prefix: Seq<u8>,
+    out: Seq<u8>,
+    records: Seq<SpecRecord>,
+) -> bool {
+    &&& spec_records_well_formed(records, 0, spec_max_size(source.len(), target.len()))
+    &&& records.all(|r: SpecRecord| r.xor_bytes.len() > 0)
+    &&& out =~= prefix + spec_encode_records(records)
+    &&& spec_apply_records(spec_init_rom(source, target.len()), 0, records) =~= target
+    &&& spec_apply_records(spec_init_rom(target, source.len()), 0, records) =~= source
+}
+
+fn stream_diff_records(
+    source: &[u8],
+    target: &[u8],
+    out: &mut Vec<u8>,
+) -> (result: Result<(), PatchError>)
+    requires
+        spec_expressible(source@, target@),
+        old(out)@ =~= MAGIC_HEADER@ + spec_encode_vlv(source@.len()) + spec_encode_vlv(
+            target@.len(),
+        ),
     ensures
-        byte == spec_pad(bytes@, idx as int),
+        match result {
+            Ok(()) => exists|records: Seq<SpecRecord>| #[trigger] spec_stream_records_valid(
+                source@,
+                target@,
+                old(out)@,
+                final(out)@,
+                records,
+            ),
+            Err(_) => spec_create_size_bound(source@, target@) > isize::MAX,
+        },
 {
-    if idx < bytes.len() {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "Verus proves idx < bytes.len()"
-        )]
-        bytes[idx]
+    let (min_len, max_size) = if source.len() <= target.len() {
+        (source.len(), target.len())
     } else {
-        0
+        (target.len(), source.len())
+    };
+    let max_size_u128 = usize_to_u128(max_size);
+
+    let ghost prefix = old(out)@;
+    let ghost mut records: Seq<SpecRecord> = Seq::empty();
+    let mut cursor: u128 = 0;
+
+    proof {
+        lemma_encode_vlv_len_bounds(source@.len());
+        lemma_encode_vlv_len_bounds(target@.len());
+        assert(spec_encode_records(records) =~= Seq::empty());
+        assert(spec_apply_records(spec_init_rom(source@, target@.len()), 0, records)
+            =~= spec_init_rom(source@, target@.len()));
+        assert(spec_apply_records(spec_init_rom(target@, source@.len()), 0, records)
+            =~= spec_init_rom(target@, source@.len()));
     }
+
+    while cursor < max_size_u128
+        invariant_except_break
+            spec_stream_progress(source@, target@, records, cursor as nat),
+        invariant
+            max_size_u128 as nat == max_size as nat,
+            spec_stream_inv(
+                source@,
+                target@,
+                prefix,
+                out@,
+                records,
+                cursor as nat,
+                min_len,
+                max_size,
+            ),
+        ensures
+            spec_apply_records(spec_init_rom(source@, target@.len()), 0, records) =~= target@,
+            spec_apply_records(spec_init_rom(target@, source@.len()), 0, records) =~= source@,
+        decreases (max_size_u128 + 1) - cursor,
+    {
+        #[expect(
+            clippy::as_conversions,
+            reason = "Verus proves cursor < max_size <= usize::MAX"
+        )]
+        let start_from = cursor as usize;
+        let start = scan_diff_start(source, target, min_len, max_size, start_from);
+        if start == max_size {
+            proof {
+                lemma_diff_finish(
+                    source@,
+                    target@,
+                    spec_init_rom(source@, target@.len()),
+                    spec_init_rom(target@, source@.len()),
+                    records,
+                    cursor as nat,
+                    max_size as nat,
+                );
+            }
+            break;
+        }
+        let end = scan_diff_end(source, target, min_len, max_size, start);
+        let ghost spec_r = spec_diff_record(
+            source@,
+            target@,
+            start_from as nat,
+            start as nat,
+            end as nat,
+        );
+        let ghost new_records = records.push(spec_r);
+        proof {
+            lemma_diff_step(
+                source@,
+                target@,
+                spec_init_rom(source@, target@.len()),
+                spec_init_rom(target@, source@.len()),
+                records,
+                new_records,
+                spec_r,
+                cursor as nat,
+                end as nat,
+                max_size as nat,
+            );
+            assert(new_records.drop_last() =~= records);
+        }
+
+        emit_diff_record(source, target, min_len, start_from, start, end, out)?;
+
+        proof {
+            assert(out@ =~= prefix + spec_encode_records(new_records));
+            records = new_records;
+        }
+
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "Verus proves end <= max_size <= u64::MAX so +1 fits in u128"
+        )]
+        {
+            cursor = usize_to_u128(end) + 1;
+        }
+    }
+
+    proof {
+        assert(spec_stream_records_valid(source@, target@, prefix, out@, records));
+    }
+    Ok(())
 }
 
 }

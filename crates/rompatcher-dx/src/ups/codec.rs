@@ -1,5 +1,4 @@
 use vstd::prelude::*;
-use vstd::slice::slice_to_vec;
 #[cfg(verus_only)]
 use vstd::std_specs::convert::TryFromSpecImpl;
 
@@ -11,9 +10,12 @@ use crate::vlv::{VlvError, decode_vlv, encode_vlv, vlv_encoded_len};
 use crate::vlv::{lemma_encode_vlv_len_bounds, lemma_encode_vlv_prefix_unique, spec_encode_vlv};
 
 use super::error::PatchError;
-use super::model::{Patch, Record};
+use super::model::{Patch, RecordSpan};
 #[cfg(verus_only)]
-use super::model::{lemma_records_well_formed_push, spec_records, spec_records_end_pos};
+use super::model::{
+    lemma_records_well_formed_push, lemma_spans_push, spec_records, spec_records_end_pos,
+    spec_spans_valid,
+};
 #[cfg(verus_only)]
 use super::spec::{
     SpecPatch, SpecRecord, spec_encode, spec_encode_record, spec_encode_records,
@@ -109,6 +111,15 @@ impl TryFrom<Patch> for Vec<u8> {
     {
         encode(&patch)
     }
+}
+
+#[derive(Clone, Copy)]
+struct DecodedRecord {
+    skip: u64,
+    xor_start: usize,
+    xor_end: usize,
+    next_pos_raw: usize,
+    next_pos_rom: u128,
 }
 
 #[derive(Clone, Copy)]
@@ -284,7 +295,7 @@ pub fn decode(raw: &[u8]) -> (result: Result<Patch, PatchError>)
         _source_size: source_size,
         _target_size: target_size,
     };
-    let records = decode_records(raw, header)?;
+    let (spans, xor_data) = decode_records(raw, header)?;
 
     let source_crc32 = read_u32_le(raw, body_end);
     #[expect(
@@ -294,7 +305,14 @@ pub fn decode(raw: &[u8]) -> (result: Result<Patch, PatchError>)
     let target_crc_offset = body_end + CRC_LEN;
     let target_crc32 = read_u32_le(raw, target_crc_offset);
 
-    let patch = Patch::new(source_size, target_size, records, source_crc32, target_crc32);
+    let patch = Patch::new(
+        source_size,
+        target_size,
+        spans,
+        xor_data,
+        source_crc32,
+        target_crc32,
+    );
     proof {
         let body = spec_encode_without_patch_crc(patch@);
         assert(raw@.subrange(0, HEADER_LEN as int) =~= MAGIC_HEADER@);
@@ -315,17 +333,21 @@ fn decode_next_record(
     header: DecodeHeader,
     pos_raw: usize,
     pos_rom: u128,
-    _records: &[Record],
-) -> (result: Result<(Record, usize, u128), PatchError>)
+    _spans: &[RecordSpan],
+    _xor_data: &[u8],
+) -> (result: Result<DecodedRecord, PatchError>)
     requires
-        spec_prefix_valid(raw@, header, pos_raw, pos_rom, spec_records(_records@)),
+        spec_prefix_valid(raw@, header, pos_raw, pos_rom, spec_records(_spans@, _xor_data@)),
         pos_raw < header.body_end,
     ensures
         match result {
-            Ok((record, next_pos_raw, next_pos_rom)) => {
-                let spec_r = record.spec_view();
-                &&& pos_raw < next_pos_raw <= header.body_end
-                &&& raw@.subrange(pos_raw as int, next_pos_raw as int) =~= spec_encode_record(
+            Ok(rec) => {
+                let spec_r = SpecRecord {
+                    skip: rec.skip as nat,
+                    xor_bytes: raw@.subrange(rec.xor_start as int, rec.xor_end as int),
+                };
+                &&& pos_raw < rec.xor_start <= rec.xor_end < rec.next_pos_raw <= header.body_end
+                &&& raw@.subrange(pos_raw as int, rec.next_pos_raw as int) =~= spec_encode_record(
                     spec_r,
                 )
                 &&& spec_r.xor_bytes.all(|byte: u8| byte != 0_u8)
@@ -333,8 +355,8 @@ fn decode_next_record(
                 &&& spec_r.skip < (header.max_size as nat) - (pos_rom as nat)
                 &&& spec_r.xor_bytes.len() <= (header.max_size as nat) - ((pos_rom as nat)
                     + spec_r.skip)
-                &&& next_pos_rom as nat == (pos_rom as nat) + spec_r.skip + spec_r.xor_bytes.len()
-                    + 1
+                &&& rec.next_pos_rom as nat == (pos_rom as nat) + spec_r.skip
+                    + spec_r.xor_bytes.len() + 1
             }
             Err(_) => forall|patch: SpecPatch|
                 #[trigger] patch.well_formed() ==> spec_encode(patch) != raw@,
@@ -344,7 +366,13 @@ fn decode_next_record(
         Ok(decoded_vlv) => decoded_vlv,
         Err(err) => {
             proof {
-                lemma_reject_record_vlv(raw@, header, pos_raw, pos_rom, spec_records(_records@));
+                lemma_reject_record_vlv(
+                    raw@,
+                    header,
+                    pos_raw,
+                    pos_rom,
+                    spec_records(_spans@, _xor_data@),
+                );
             }
             return Err(map_vlv_error(err, pos_raw, header.body_end));
         }
@@ -360,7 +388,7 @@ fn decode_next_record(
                 xor_start,
                 pos_rom,
                 skip,
-                spec_records(_records@),
+                spec_records(_spans@, _xor_data@),
             );
         }
         return Err(PatchError::UnexpectedEof {
@@ -369,12 +397,11 @@ fn decode_next_record(
     }
 
     #[expect(
-        clippy::indexing_slicing,
-        reason = "Verus proves xor_start <= scan < body_end <= raw.len()"
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves xor_start <= scan < body_end"
     )]
-    let xor_slice = &raw[xor_start..scan];
-    let Some(next_pos_rom) = check_record_bounds(pos_rom, skip, xor_slice.len(), header.max_size)
-    else {
+    let xor_len = scan - xor_start;
+    let Some(next_pos_rom) = check_record_bounds(pos_rom, skip, xor_len, header.max_size) else {
         proof {
             lemma_reject_oob_record(
                 raw@,
@@ -384,7 +411,7 @@ fn decode_next_record(
                 scan,
                 pos_rom,
                 skip,
-                spec_records(_records@),
+                spec_records(_spans@, _xor_data@),
             );
         }
         return Err(PatchError::RecordOutOfBounds { offset: pos_raw });
@@ -395,66 +422,100 @@ fn decode_next_record(
         reason = "Verus proves scan < body_end <= raw.len() <= usize::MAX"
     )]
     let next_pos_raw = scan + TERMINATOR_LEN;
-    let record = Record::new(skip, slice_to_vec(xor_slice));
     proof {
-        assert(raw@.subrange(pos_raw as int, next_pos_raw as int) =~= spec_encode_record(
-            record.spec_view(),
-        ));
+        let spec_r = SpecRecord {
+            skip: skip as nat,
+            xor_bytes: raw@.subrange(xor_start as int, scan as int),
+        };
+        assert(raw@.subrange(pos_raw as int, next_pos_raw as int) =~= spec_encode_record(spec_r));
     }
-    Ok((record, next_pos_raw, next_pos_rom))
+    Ok(DecodedRecord {
+        skip,
+        xor_start,
+        xor_end: scan,
+        next_pos_raw,
+        next_pos_rom,
+    })
 }
 
-fn decode_records(raw: &[u8], header: DecodeHeader) -> (result: Result<Vec<Record>, PatchError>)
+fn decode_records(
+    raw: &[u8],
+    header: DecodeHeader,
+) -> (result: Result<(Vec<RecordSpan>, Vec<u8>), PatchError>)
     requires
         spec_header_valid(raw@, header),
     ensures
         match result {
-            Ok(records) => {
-                &&& spec_records_well_formed(spec_records(records@), 0, header.max_size as nat)
+            Ok((spans, xor_data)) => {
+                &&& spec_spans_valid(spans@, xor_data@.len())
+                &&& spec_records_well_formed(
+                    spec_records(spans@, xor_data@),
+                    0,
+                    header.max_size as nat,
+                )
                 &&& raw@.subrange(header.pos_after_target as int, header.body_end as int)
-                    =~= spec_encode_records(spec_records(records@))
+                    =~= spec_encode_records(spec_records(spans@, xor_data@))
             }
             Err(_) => forall|patch: SpecPatch|
                 #[trigger] patch.well_formed() ==> spec_encode(patch) != raw@,
         },
 {
-    let mut records: Vec<Record> = Vec::new();
+    let mut spans: Vec<RecordSpan> = Vec::new();
+    let mut xor_data: Vec<u8> = Vec::new();
     let mut pos_raw = header.pos_after_target;
     let mut pos_rom: u128 = 0;
 
     proof {
-        assert(spec_records(records@) =~= Seq::empty());
-        assert(spec_encode_records(spec_records(records@)) =~= Seq::empty());
+        assert(spec_records(spans@, xor_data@) =~= Seq::empty());
+        assert(spec_encode_records(spec_records(spans@, xor_data@)) =~= Seq::empty());
     }
 
     while pos_raw < header.body_end
         invariant
-            spec_prefix_valid(raw@, header, pos_raw, pos_rom, spec_records(records@)),
+            spec_spans_valid(spans@, xor_data@.len()),
+            spec_prefix_valid(raw@, header, pos_raw, pos_rom, spec_records(spans@, xor_data@)),
         decreases header.body_end - pos_raw,
     {
-        let (record, next_pos_raw, next_pos_rom) =
-            decode_next_record(raw, header, pos_raw, pos_rom, records.as_slice())?;
+        let rec = decode_next_record(
+            raw,
+            header,
+            pos_raw,
+            pos_rom,
+            spans.as_slice(),
+            xor_data.as_slice(),
+        )?;
 
-        let ghost old_spec_records = spec_records(records@);
-        let ghost spec_r = record.spec_view();
-        records.push(record);
+        let ghost old_spans = spans@;
+        let ghost old_data = xor_data@;
+        let ghost old_spec_records = spec_records(spans@, xor_data@);
+        let data_start = xor_data.len();
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves rec.xor_start <= rec.xor_end < body_end <= raw.len()"
+        )]
+        xor_data.extend_from_slice(&raw[rec.xor_start..rec.xor_end]);
+        let data_end = xor_data.len();
+        let span = RecordSpan::new(rec.skip, data_start, data_end);
+        spans.push(span);
 
         proof {
-            assert(spec_records(records@) =~= old_spec_records.push(spec_r));
+            lemma_spans_push(old_spans, old_data, xor_data@, span);
+            let spec_r = span.spec_view(xor_data@);
+            assert(spec_r.xor_bytes =~= raw@.subrange(rec.xor_start as int, rec.xor_end as int));
             lemma_records_well_formed_push(old_spec_records, 0, header.max_size as nat, spec_r);
-            assert(spec_records(records@).drop_last() =~= old_spec_records);
-            assert(raw@.subrange(header.pos_after_target as int, next_pos_raw as int)
+            assert(spec_records(spans@, xor_data@).drop_last() =~= old_spec_records);
+            assert(raw@.subrange(header.pos_after_target as int, rec.next_pos_raw as int)
                 =~= raw@.subrange(header.pos_after_target as int, pos_raw as int) + raw@.subrange(
                 pos_raw as int,
-                next_pos_raw as int,
+                rec.next_pos_raw as int,
             ));
         }
 
-        pos_raw = next_pos_raw;
-        pos_rom = next_pos_rom;
+        pos_raw = rec.next_pos_raw;
+        pos_rom = rec.next_pos_rom;
     }
 
-    Ok(records)
+    Ok((spans, xor_data))
 }
 
 /// Encodes a well-formed UPS patch to wire bytes.
@@ -478,31 +539,29 @@ pub fn encode(patch: &Patch) -> (result: Result<Vec<u8>, PatchError>)
     encode_vlv(patch.source_size(), &mut out);
     encode_vlv(patch.target_size(), &mut out);
 
-    let records = patch.records();
+    let count = patch.record_count();
     let ghost prefix = out@;
     let mut idx: usize = 0;
-    while idx < records.len()
+    while idx < count
         invariant
-            idx <= records@.len(),
-            out@ =~= prefix + spec_encode_records(spec_records(records@).take(idx as int)),
-        decreases records@.len() - idx,
+            idx <= patch@.records.len(),
+            count == patch@.records.len(),
+            out@ =~= prefix + spec_encode_records(patch@.records.take(idx as int)),
+        decreases count - idx,
     {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "Verus proves idx < records.len()"
-        )]
-        let record = &records[idx];
-        encode_vlv(record.skip(), &mut out);
-        out.extend_from_slice(record.xor_bytes());
+        let skip = patch.record_skip(idx);
+        let xor_bytes = patch.record_xor_bytes(idx);
+        encode_vlv(skip, &mut out);
+        out.extend_from_slice(xor_bytes);
         out.push(0);
         proof {
-            let sr = spec_records(records@);
+            let sr = patch@.records;
             assert(sr.take((idx + 1) as int).drop_last() =~= sr.take(idx as int));
-            assert(sr[idx as int] == record.spec_view());
+            assert(sr[idx as int] == (SpecRecord { skip: skip as nat, xor_bytes: xor_bytes@ }));
         }
         #[expect(
             clippy::arithmetic_side_effects,
-            reason = "Verus proves idx < records.len() <= usize::MAX"
+            reason = "Verus proves idx < count <= usize::MAX"
         )]
         {
             idx += 1;
@@ -516,7 +575,7 @@ pub fn encode(patch: &Patch) -> (result: Result<Vec<u8>, PatchError>)
     push_u32_le(&mut out, patch_crc);
 
     proof {
-        assert(spec_records(records@).take(records@.len() as int) =~= patch@.records);
+        assert(patch@.records.take(patch@.records.len() as int) =~= patch@.records);
         let body = spec_encode_without_patch_crc(patch@);
         assert(body_out =~= body);
         assert(patch_crc == spec_crc32(body));
@@ -541,30 +600,24 @@ fn encoded_len(patch: &Patch) -> (result: Result<usize, PatchError>)
     )]
     let mut total: usize = HEADER_LEN + source_vlv_len + target_vlv_len + FOOTER_LEN;
 
-    let records = patch.records();
+    let count = patch.record_count();
     let mut idx: usize = 0;
-    while idx < records.len()
+    while idx < count
         invariant
-            idx <= records@.len(),
-            spec_records(records@) == patch@.records,
+            idx <= patch@.records.len(),
+            count == patch@.records.len(),
             total == HEADER_LEN + spec_encode_vlv(patch@.source_size).len() + spec_encode_vlv(
                 patch@.target_size,
-            ).len() + spec_encode_records(spec_records(records@).take(idx as int)).len()
-                + FOOTER_LEN,
+            ).len() + spec_encode_records(patch@.records.take(idx as int)).len() + FOOTER_LEN,
             total <= isize::MAX,
-        decreases records@.len() - idx,
+        decreases count - idx,
     {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "Verus proves idx < records.len()"
-        )]
-        let record = &records[idx];
-        let skip_len = vlv_encoded_len(record.skip());
-        let xor_len = record.xor_bytes().len();
+        let skip = patch.record_skip(idx);
+        let xor_len = patch.record_xor_bytes(idx).len();
+        let skip_len = vlv_encoded_len(skip);
         proof {
-            let sr = spec_records(records@);
+            let sr = patch@.records;
             assert(sr.take((idx + 1) as int).drop_last() =~= sr.take(idx as int));
-            assert(sr[idx as int] == record.spec_view());
             assert(spec_encode_record(sr[idx as int]).len() == (skip_len as nat) + (xor_len as nat)
                 + (TERMINATOR_LEN as nat));
             assert(spec_encode_records(sr.take((idx + 1) as int)).len() == spec_encode_records(
@@ -594,7 +647,7 @@ fn encoded_len(patch: &Patch) -> (result: Result<usize, PatchError>)
         total = next_total;
         #[expect(
             clippy::arithmetic_side_effects,
-            reason = "Verus proves idx < records.len() <= usize::MAX"
+            reason = "Verus proves idx < count <= usize::MAX"
         )]
         {
             idx += 1;
@@ -602,7 +655,7 @@ fn encoded_len(patch: &Patch) -> (result: Result<usize, PatchError>)
     }
 
     proof {
-        assert(spec_records(records@).take(records@.len() as int) =~= patch@.records);
+        assert(patch@.records.take(patch@.records.len() as int) =~= patch@.records);
     }
     Ok(total)
 }
@@ -1267,7 +1320,7 @@ const fn map_vlv_error(err: VlvError, start_offset: usize, eof_offset: usize) ->
     }
 }
 
-fn push_u32_le(out: &mut Vec<u8>, value: u32)
+pub(super) fn push_u32_le(out: &mut Vec<u8>, value: u32)
     ensures
         final(out)@ =~= old(out)@ + spec_encode_u32_le(value),
 {
