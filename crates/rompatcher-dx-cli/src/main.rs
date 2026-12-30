@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use rompatcher_dx::ips;
+use rompatcher_dx::{ips, ups};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -70,6 +70,7 @@ struct CreateArgs {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Format {
     Ips,
+    Ups,
 }
 
 impl Format {
@@ -79,17 +80,28 @@ impl Format {
                 let patch = ips::decode(patch_bytes).map_err(|err| err.to_string())?;
                 ips::apply(source, &patch).map_err(|err| err.to_string())
             }
+            Self::Ups => {
+                let patch = ups::decode(patch_bytes).map_err(|err| err.to_string())?;
+                ups::apply(source, &patch).map_err(|err| err.to_string())
+            }
         }
     }
 
     fn create(self, source: &[u8], target: &[u8]) -> Result<Vec<u8>, String> {
         match self {
             Self::Ips => ips::create(source, target).map_err(|err| err.to_string()),
+            Self::Ups => ups::create(source, target).map_err(|err| err.to_string()),
         }
     }
 
     fn detect(bytes: &[u8]) -> Option<Self> {
-        bytes.starts_with(&ips::MAGIC_HEADER).then_some(Self::Ips)
+        if bytes.starts_with(&ips::MAGIC_HEADER) {
+            Some(Self::Ips)
+        } else if bytes.starts_with(&ups::MAGIC_HEADER) {
+            Some(Self::Ups)
+        } else {
+            None
+        }
     }
 }
 
