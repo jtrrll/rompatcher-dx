@@ -103,6 +103,7 @@ fn decode_accepts_empty_xor_run_record() {
     assert!(decoded.is_ok());
     if let Ok(patch) = decoded {
         assert_eq!(encode(&patch), Ok(raw));
+        assert_eq!(apply(&rom, &patch), Ok(rom.to_vec()));
     }
 }
 
@@ -175,6 +176,30 @@ fn decode_rejects_unterminated_record() {
 }
 
 #[test]
+fn decode_verifies_crc32_check_value() {
+    let created = create(b"123456789", b"");
+    assert!(created.is_ok());
+    if let Ok(raw) = created {
+        let len = raw.len();
+        assert!(len >= MIN_PATCH_LEN);
+        assert_eq!(
+            raw.get(len.saturating_sub(12)..len.saturating_sub(8)),
+            Some(0xCBF4_3926_u32.to_le_bytes().as_slice())
+        );
+        assert_eq!(
+            raw.get(len.saturating_sub(8)..len.saturating_sub(4)),
+            Some(0_u32.to_le_bytes().as_slice())
+        );
+        if let Some(without_patch_crc) = raw.get(..len.saturating_sub(4)) {
+            assert_eq!(
+                raw.get(len.saturating_sub(4)..),
+                Some(ref_crc32(without_patch_crc).to_le_bytes().as_slice())
+            );
+        }
+    }
+}
+
+#[test]
 fn patch_implements_common_traits() {
     const fn assert_patch_traits<T>()
     where
@@ -192,6 +217,8 @@ fn patch_implements_common_traits() {
     let empty = Patch::default();
     let expected = build_patch_bytes(0, 0, &[], 0, 0);
     assert_eq!(expected.len(), MIN_PATCH_LEN);
+    assert_eq!(apply(b"", &empty), Ok(Vec::new()));
+    assert_eq!(apply(b"non-empty", &empty).ok(), None);
     assert_eq!(Vec::<u8>::try_from(&empty), Ok(expected.clone()));
     assert_eq!(Patch::try_from(expected.as_slice()), Ok(empty.clone()));
     assert_eq!(Vec::<u8>::try_from(empty), Ok(expected));

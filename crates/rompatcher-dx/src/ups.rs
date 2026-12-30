@@ -3,10 +3,12 @@
 mod codec;
 mod error;
 mod model;
+mod ops;
 
 pub use codec::{decode, encode};
 pub use error::PatchError;
 pub use model::Patch;
+pub use ops::{apply, create};
 
 /// Fixed 4-byte UPS header (`"UPS1"`).
 pub const MAGIC_HEADER: [u8; 4] = *b"UPS1";

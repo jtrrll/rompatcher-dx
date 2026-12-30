@@ -4,3 +4,5 @@ use vstd as _;
 
 #[cfg(test)]
 mod codec;
+#[cfg(test)]
+mod ops;
