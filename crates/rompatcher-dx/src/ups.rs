@@ -13,6 +13,8 @@ pub use codec::{decode, encode};
 pub use error::PatchError;
 pub use model::Patch;
 pub use ops::{apply, create};
+#[cfg(verus_only)]
+pub use ops::{spec_create_size_bound, spec_expressible};
 
 verus! {
 
