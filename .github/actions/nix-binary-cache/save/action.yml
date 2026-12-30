@@ -1,0 +1,63 @@
+%YAML 1.1
+---
+name: Save Nix binary cache
+description: Adds outputs built by nix-fast-build to a file-based Nix binary cache, leaving out paths cache.nixos.org already serves, and saves it
+inputs:
+  key:
+    description: Key to save the binary cache under, as output by the restore action
+    required: true
+  path:
+    description: Directory holding the binary cache
+    required: true
+  results-file:
+    description: nix-fast-build --stream-json-lines output
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: push
+      name: Push built outputs to binary cache
+      env:
+        CACHE_DIR: ${{ inputs.path }}
+        RESULTS_FILE: ${{ inputs.results-file }}
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        built_outputs="$RUNNER_TEMP/built_outputs.txt"
+        jq -Rr 'fromjson? | select(.type == "BUILD" and .success) | .outputs[]' "$RESULTS_FILE" \
+          | sort -u > "$built_outputs"
+        echo "count=$(wc -l < "$built_outputs" | tr -d ' ')" >> "$GITHUB_OUTPUT"
+        [ -s "$built_outputs" ] || exit 0
+
+        # The Nix daemon creates the cache directory as root when it first queries the substituter.
+        mkdir -p "$CACHE_DIR"
+        sudo chown -R "$(id -u):$(id -g)" "$CACHE_DIR"
+
+        xargs nix copy --to "file://$CACHE_DIR?compression=none" < "$built_outputs"
+
+        cd "$CACHE_DIR"
+        # Drop paths that cache.nixos.org already serves, then the NARs no remaining narinfo uses.
+        find . -maxdepth 1 -name '*.narinfo' -exec basename {} .narinfo \; \
+          | xargs -P 32 -I{} sh -c 'curl -fsI --retry 2 -o /dev/null "https://cache.nixos.org/{}.narinfo" && rm -f "{}.narinfo" || true'
+
+        kept_nars="$RUNNER_TEMP/kept_nars.txt"
+        if compgen -G './*.narinfo' > /dev/null; then
+          grep -h '^URL:' ./*.narinfo | sed 's/^URL: //' | sort -u > "$kept_nars"
+        else
+          : > "$kept_nars"
+        fi
+
+        if [ -d nar ]; then
+          stale_nars="$RUNNER_TEMP/stale_nars.txt"
+          find nar -type f | sort | comm -23 - "$kept_nars" > "$stale_nars"
+          if [ -s "$stale_nars" ]; then
+            xargs rm -f < "$stale_nars"
+          fi
+        fi
+    - name: Save binary cache
+      if: steps.push.outputs.count != '0'
+      uses: actions/cache/save@v6
+      with:
+        key: ${{ inputs.key }}
+        path: ${{ inputs.path }}
