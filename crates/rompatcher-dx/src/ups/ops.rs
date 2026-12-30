@@ -21,16 +21,36 @@ use super::spec::{
 
 verus! {
 
+/// Worst-case wire byte length upper bound for the minimal patch emitted by [`create`].
+#[cfg(verus_only)]
+pub open spec fn spec_create_size_bound(source: Seq<u8>, target: Seq<u8>) -> nat {
+    2 * spec_max_size(source.len(), target.len()) + 38
+}
+
 /// Whether `(source, target)` is expressible as a UPS patch.
 pub open spec fn spec_expressible(source: Seq<u8>, target: Seq<u8>) -> bool {
     &&& source.len() <= MAX_VLV
     &&& target.len() <= MAX_VLV
 }
 
-/// Worst-case wire byte length upper bound for the minimal patch emitted by [`create`].
+/// Combined XOR mask applied by `records` at ROM byte index `i` starting from cursor `pos`.
 #[cfg(verus_only)]
-pub open spec fn spec_create_size_bound(source: Seq<u8>, target: Seq<u8>) -> nat {
-    2 * spec_max_size(source.len(), target.len()) + 38
+pub open spec fn spec_records_xor_mask(pos: nat, records: Seq<SpecRecord>, i: int) -> u8
+    decreases records.len(),
+{
+    if records.len() == 0 {
+        0_u8
+    } else {
+        let r = records[0];
+        let start = pos + r.skip;
+        let end = start + r.xor_bytes.len();
+        let step = if start <= i < end {
+            r.xor_bytes[i - start]
+        } else {
+            0_u8
+        };
+        step ^ spec_records_xor_mask(end + 1, records.skip(1), i)
+    }
 }
 
 /// Applies a well-formed UPS patch to an input ROM in either the forward or reverse direction.
@@ -460,6 +480,48 @@ const fn isize_max_usize() -> (max: usize)
     isize::MAX as usize
 }
 
+proof fn lemma_apply_records_eq_xor_mask(
+    output: Seq<u8>,
+    pos: nat,
+    records: Seq<SpecRecord>,
+    i: int,
+)
+    requires
+        0 <= i < output.len(),
+    ensures
+        spec_apply_records(output, pos, records).len() == output.len(),
+        spec_apply_records(output, pos, records)[i] == (output[i] ^ spec_records_xor_mask(
+            pos,
+            records,
+            i,
+        )),
+    decreases records.len(),
+{
+    if records.len() == 0 {
+        let b = output[i];
+        assert((b ^ 0_u8) == b) by (bit_vector);
+    } else {
+        let r = records[0];
+        let start = pos + r.skip;
+        let end = start + r.xor_bytes.len();
+        let next_output = spec_apply_record(output, pos, r);
+        let step = if start <= i < end {
+            r.xor_bytes[i - start]
+        } else {
+            0_u8
+        };
+        let b = output[i];
+        assert(next_output[i] == (b ^ step)) by {
+            if !(start <= i < end) {
+                assert((b ^ 0_u8) == b) by (bit_vector);
+            }
+        };
+        lemma_apply_records_eq_xor_mask(next_output, end + 1, records.skip(1), i);
+        let tail_mask = spec_records_xor_mask(end + 1, records.skip(1), i);
+        assert(((b ^ step) ^ tail_mask) == (b ^ (step ^ tail_mask))) by (bit_vector);
+    }
+}
+
 proof fn lemma_apply_records_len(output: Seq<u8>, pos: nat, records: Seq<SpecRecord>)
     ensures
         spec_apply_records(output, pos, records).len() == output.len(),
@@ -696,6 +758,70 @@ proof fn lemma_diff_step(
             assert(spec_pad(source, i) == spec_pad(target, i));
         }
     };
+}
+
+/// Proves unconditional reversibility for any same-size or growing UPS patch application.
+pub proof fn lemma_spec_apply_growing_reversible(
+    input: Seq<u8>,
+    output: Seq<u8>,
+    patch: SpecPatch,
+)
+    requires
+        spec_apply(input, patch) == Some(output),
+        input.len() <= output.len(),
+    ensures
+        spec_apply(output, patch) == Some(input),
+{
+    lemma_spec_apply_reversible(input, output, patch);
+}
+
+/// Proves general reversibility of UPS patch application: whenever `spec_apply(input, patch)`
+/// produces `output` and any truncated tail bytes of `input` match the patch's XOR mask,
+/// applying the same `patch` to `output` restores `input`.
+pub proof fn lemma_spec_apply_reversible(input: Seq<u8>, output: Seq<u8>, patch: SpecPatch)
+    requires
+        spec_apply(input, patch) == Some(output),
+        forall|i: int|
+            output.len() <= i < input.len() ==> #[trigger] input[i] == spec_records_xor_mask(
+                0,
+                patch.records,
+                i,
+            ),
+    ensures
+        spec_apply(output, patch) == Some(input),
+{
+    let input_crc = spec_crc32(input);
+    let (output_size, expected_crc) =
+        if input.len() == patch.source_size && input_crc == patch.source_crc32 {
+            (patch.target_size, patch.target_crc32)
+        } else {
+            (patch.source_size, patch.source_crc32)
+        };
+    let init_fwd = Seq::new(output_size, |i: int| spec_pad(input, i));
+    assert(output =~= spec_apply_records(init_fwd, 0, patch.records));
+    lemma_apply_records_len(init_fwd, 0, patch.records);
+    assert(output.len() == output_size);
+    assert(spec_crc32(output) == expected_crc);
+
+    let init_rev = Seq::new(input.len(), |i: int| spec_pad(output, i));
+    let reversed = spec_apply_records(init_rev, 0, patch.records);
+    lemma_apply_records_len(init_rev, 0, patch.records);
+    assert forall|i: int| 0 <= i < input.len() implies reversed[i] == input[i] by {
+        lemma_apply_records_eq_xor_mask(init_rev, 0, patch.records, i);
+        let mask = spec_records_xor_mask(0, patch.records, i);
+        if i < output.len() {
+            lemma_apply_records_eq_xor_mask(init_fwd, 0, patch.records, i);
+            let inp = input[i];
+            assert(init_fwd[i] == inp);
+            assert(output[i] == (inp ^ mask));
+            assert(init_rev[i] == output[i]);
+            assert(((inp ^ mask) ^ mask) == inp) by (bit_vector);
+        } else {
+            assert(init_rev[i] == 0_u8);
+            assert((0_u8 ^ mask) == mask) by (bit_vector);
+        }
+    };
+    assert(reversed =~= input);
 }
 
 proof fn lemma_xor_cancel(source_byte: u8, target_byte: u8)
