@@ -18,7 +18,7 @@ exec const CRC32_TABLE: [u32; 256]
 }
 
 /// Single reflected CRC-32 bit step.
-pub(super) open spec fn spec_crc32_bit(crc: u32) -> u32 {
+pub open spec fn spec_crc32_bit(crc: u32) -> u32 {
     if (crc & 1_u32) != 0_u32 {
         (crc >> 1_u32) ^ 0xEDB8_8320_u32
     } else {
@@ -27,7 +27,7 @@ pub(super) open spec fn spec_crc32_bit(crc: u32) -> u32 {
 }
 
 /// Processes one byte through the reflected CRC-32 state machine.
-pub(super) open spec fn spec_crc32_byte(crc: u32, byte: u8) -> u32 {
+pub open spec fn spec_crc32_byte(crc: u32, byte: u8) -> u32 {
     let c0 = crc ^ (byte as u32);
     let c1 = spec_crc32_bit(c0);
     let c2 = spec_crc32_bit(c1);
@@ -40,12 +40,12 @@ pub(super) open spec fn spec_crc32_byte(crc: u32, byte: u8) -> u32 {
 }
 
 /// Processes a byte sequence through the CRC-32 state machine starting from `crc`.
-pub(super) open spec fn spec_crc32_update(crc: u32, bytes: Seq<u8>) -> u32 {
+pub open spec fn spec_crc32_update(crc: u32, bytes: Seq<u8>) -> u32 {
     bytes.fold_left(crc, |acc: u32, byte: u8| spec_crc32_byte(acc, byte))
 }
 
 /// Computes the CRC-32/ISO-HDLC checksum of `bytes`.
-pub(super) open spec fn spec_crc32(bytes: Seq<u8>) -> u32 {
+pub open spec fn spec_crc32(bytes: Seq<u8>) -> u32 {
     spec_crc32_update(0xFFFF_FFFF_u32, bytes) ^ 0xFFFF_FFFF_u32
 }
 

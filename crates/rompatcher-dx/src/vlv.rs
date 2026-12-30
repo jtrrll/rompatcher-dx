@@ -21,7 +21,7 @@ pub(super) enum VlvError {
 }
 
 /// Pure specification of `vlv` encoding for any natural number.
-pub(super) open spec fn spec_encode_vlv(data: nat) -> Seq<u8>
+pub open spec fn spec_encode_vlv(data: nat) -> Seq<u8>
     decreases data,
 {
     let digit = (data % 128) as u8;
