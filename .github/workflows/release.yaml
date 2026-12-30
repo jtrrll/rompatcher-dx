@@ -1,0 +1,199 @@
+%YAML 1.1
+---
+name: Release
+'on':
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional semver version override (e.g. v1.0.0); auto-computed from conventional commits if empty
+        required: false
+        type: string
+permissions:
+  contents: write
+concurrency:
+  cancel-in-progress: false
+  group: release
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Verify release commit is on main
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::Releases must be triggered from the tip of main."
+            exit 1
+          fi
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          extra-conf: |
+            allow-import-from-derivation = false
+      - id: version
+        name: Compute next semver version and release notes
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            next_tag="v${VERSION_OVERRIDE#v}"
+            if ! [[ "$next_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid version override '$VERSION_OVERRIDE'; expected vX.Y.Z."
+              exit 1
+            fi
+          else
+            next_tag="$(nix run --inputs-from . nixpkgs#git-cliff -- --bumped-version)"
+          fi
+
+          if git rev-parse -q --verify "refs/tags/$next_tag" > /dev/null; then
+            echo "::error::Tag '$next_tag' already exists."
+            exit 1
+          fi
+
+          nix run --inputs-from . nixpkgs#git-cliff -- \
+            --unreleased \
+            --tag "$next_tag" \
+            --strip header \
+            -o release_notes.md
+
+          if ! grep -q '^- ' release_notes.md; then
+            echo "::error::No releasable conventional commits found since the last release."
+            exit 1
+          fi
+
+          echo "tag=$next_tag" >> "$GITHUB_OUTPUT"
+          echo "version=${next_tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Bump workspace version and push tag
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+          NEXT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git checkout -B main origin/main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          awk -v ver="$NEXT_VERSION" '
+            /^\[workspace\.package\]$/ { in_section = 1 }
+            /^\[/ && !/^\[workspace\.package\]$/ { in_section = 0 }
+            in_section && /^version = / && !done {
+              print "version = \"" ver "\""
+              done = 1
+              next
+            }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp
+          mv Cargo.toml.tmp Cargo.toml
+
+          nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc --command \
+            cargo update --workspace --offline
+
+          if ! git diff --quiet Cargo.toml Cargo.lock; then
+            git add Cargo.toml Cargo.lock
+            git commit -m "chore(release): prepare $NEXT_TAG"
+            git push origin main
+          fi
+
+          git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
+          git push origin "$NEXT_TAG"
+      - name: Upload release notes
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release_notes.md
+  build:
+    name: Build (${{ matrix.target }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Test workspace
+        run: cargo test --workspace --locked
+      - name: Build release binary
+        run: cargo build --release --locked --package rompatcher-dx-cli --target ${{ matrix.target }}
+      - name: Package release archive
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          pkg="rompatcher-dx-${TAG}-${TARGET}"
+          mkdir -p "dist/${pkg}"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            cp "target/${TARGET}/release/rompatcher-dx.exe" LICENSE README.md "dist/${pkg}/"
+            archive="${pkg}.zip"
+            pwsh -NoProfile -Command "Compress-Archive -Path 'dist/${pkg}' -DestinationPath 'dist/${archive}'"
+          else
+            cp "target/${TARGET}/release/rompatcher-dx" LICENSE README.md "dist/${pkg}/"
+            archive="${pkg}.tar.gz"
+            tar -C dist -czf "dist/${archive}" "${pkg}"
+          fi
+          rm -rf "dist/${pkg}"
+          cd dist
+          if command -v sha256sum > /dev/null; then
+            sha256sum "${archive}" | sed 's/ \*/  /' > "${archive}.sha256"
+          else
+            shasum -a 256 "${archive}" > "${archive}.sha256"
+          fi
+      - name: Upload release archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@v7
+        with:
+          name: release-notes
+          path: .
+      - name: Download release archives
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Combine checksums
+        run: |
+          set -euo pipefail
+          cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --notes-file release_notes.md
