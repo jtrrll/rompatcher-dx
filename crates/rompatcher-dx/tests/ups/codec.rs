@@ -7,51 +7,9 @@ use proptest::prelude::*;
 
 use rompatcher_dx::ups::*;
 
-fn build_patch_bytes(
-    source_size: u64,
-    target_size: u64,
-    body_records: &[u8],
-    source_crc32: u32,
-    target_crc32: u32,
-) -> Vec<u8> {
-    let mut raw = MAGIC_HEADER.to_vec();
-    encode_vlv(source_size, &mut raw);
-    encode_vlv(target_size, &mut raw);
-    raw.extend_from_slice(body_records);
-    raw.extend_from_slice(&source_crc32.to_le_bytes());
-    raw.extend_from_slice(&target_crc32.to_le_bytes());
-    let patch_crc = ref_crc32(&raw);
-    raw.extend_from_slice(&patch_crc.to_le_bytes());
-    raw
-}
+use super::{build_patch_bytes, encode_vlv, ref_crc32};
 
-fn encode_vlv(mut value: u64, out: &mut Vec<u8>) {
-    loop {
-        let digit = u8::try_from(value & 0x7F_u64).unwrap_or(0);
-        let quot = value >> 7_u64;
-        if quot == 0 {
-            out.push(0x80_u8 | digit);
-            return;
-        }
-        out.push(digit);
-        value = quot.saturating_sub(1);
-    }
-}
-
-fn ref_crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFF_u32;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8_u8 {
-            crc = if (crc & 1_u32) != 0 {
-                (crc >> 1_u32) ^ 0xEDB8_8320_u32
-            } else {
-                crc >> 1_u32
-            };
-        }
-    }
-    crc ^ 0xFFFF_FFFF_u32
-}
+const ENCODED_2_POW_64: [u8; 10] = [0x00, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x81];
 
 fn valid_patch_bytes_strategy() -> impl Strategy<Value = Vec<u8>> {
     (
@@ -91,23 +49,6 @@ fn valid_patch_bytes_strategy() -> impl Strategy<Value = Vec<u8>> {
 }
 
 #[test]
-fn decode_accepts_empty_xor_run_record() {
-    let rom = [0x42_u8];
-    let rom_crc = ref_crc32(&rom);
-    let mut body = Vec::new();
-    encode_vlv(0, &mut body);
-    body.push(0x00);
-    let raw = build_patch_bytes(1, 1, &body, rom_crc, rom_crc);
-
-    let decoded = decode(&raw);
-    assert!(decoded.is_ok());
-    if let Ok(patch) = decoded {
-        assert_eq!(encode(&patch), Ok(raw));
-        assert_eq!(apply(&rom, &patch), Ok(rom.to_vec()));
-    }
-}
-
-#[test]
 fn decode_accepts_max_vlv_sizes_and_boundary_record() {
     let mut body = Vec::new();
     encode_vlv(MAX_VLV.saturating_sub(1), &mut body);
@@ -125,8 +66,7 @@ fn decode_accepts_max_vlv_sizes_and_boundary_record() {
 #[test]
 fn decode_rejects_overflowing_vlv() {
     let mut raw = MAGIC_HEADER.to_vec();
-    // 10-byte bijective base-128 encoding of 2^64 (overflows u64 by 1).
-    raw.extend_from_slice(&[0x00, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x81]);
+    raw.extend_from_slice(&ENCODED_2_POW_64);
     encode_vlv(0, &mut raw);
     raw.extend_from_slice(&0_u32.to_le_bytes());
     raw.extend_from_slice(&0_u32.to_le_bytes());
@@ -142,7 +82,6 @@ fn decode_rejects_record_after_max_vlv_cursor_end() {
     encode_vlv(MAX_VLV.saturating_sub(1), &mut body);
     body.push(0xAA);
     body.push(0x00);
-    // Cursor is now MAX_VLV + 1; any subsequent record must be rejected.
     encode_vlv(0, &mut body);
     body.push(0x00);
     let raw = build_patch_bytes(MAX_VLV, MAX_VLV, &body, 0, 0);

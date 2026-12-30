@@ -18,11 +18,11 @@ use super::spec::{
     SpecPatch, SpecRecord, spec_apply, spec_apply_record, spec_apply_records, spec_encode,
     spec_encode_records, spec_max_size, spec_pad, spec_records_well_formed,
 };
+use super::{isize_max_usize, usize_to_u128};
 
 verus! {
 
 /// Worst-case wire byte length upper bound for the minimal patch emitted by [`create`].
-#[cfg(verus_only)]
 pub open spec fn spec_create_size_bound(source: Seq<u8>, target: Seq<u8>) -> nat {
     2 * spec_max_size(source.len(), target.len()) + 38
 }
@@ -34,7 +34,6 @@ pub open spec fn spec_expressible(source: Seq<u8>, target: Seq<u8>) -> bool {
 }
 
 /// Combined XOR mask applied by `records` at ROM byte index `i` starting from cursor `pos`.
-#[cfg(verus_only)]
 pub open spec fn spec_records_xor_mask(pos: nat, records: Seq<SpecRecord>, i: int) -> u8
     decreases records.len(),
 {
@@ -86,20 +85,16 @@ pub fn apply(input: &[u8], patch: &Patch) -> (result: Result<Vec<u8>, PatchError
             return Err(PatchError::InputMismatch);
         };
 
-    let Ok(output_size) = usize::try_from(output_size_u64) else {
-        proof {
-            let init = Seq::new(output_size_u64 as nat, |i: int| spec_pad(input@, i));
-            lemma_apply_records_len(init, 0, patch@.records);
+    let output_size = match usize::try_from(output_size_u64) {
+        Ok(size) if size <= isize_max_usize() => size,
+        _ => {
+            proof {
+                let init = Seq::new(output_size_u64 as nat, |i: int| spec_pad(input@, i));
+                lemma_apply_records_len(init, 0, patch@.records);
+            }
+            return Err(PatchError::CapacityExceeded);
         }
-        return Err(PatchError::CapacityExceeded);
     };
-    if output_size > isize_max_usize() {
-        proof {
-            let init = Seq::new(output_size_u64 as nat, |i: int| spec_pad(input@, i));
-            lemma_apply_records_len(init, 0, patch@.records);
-        }
-        return Err(PatchError::CapacityExceeded);
-    }
 
     let mut output = init_output(input, output_size);
     apply_records(&mut output, patch);
@@ -114,17 +109,9 @@ pub fn apply(input: &[u8], patch: &Patch) -> (result: Result<Vec<u8>, PatchError
     Ok(output)
 }
 
-fn apply_record(
-    output: &mut [u8],
-    pos: u128,
-    record: &Record,
-    _max_size: u64,
-) -> (next_pos: u128)
+fn apply_record(output: &mut [u8], pos: u128, record: &Record) -> (next_pos: u128)
     requires
-        (pos as nat) < (_max_size as nat),
-        record.spec_view().skip < (_max_size as nat) - (pos as nat),
-        record.spec_view().xor_bytes.len() <= (_max_size as nat) - ((pos as nat)
-            + record.spec_view().skip),
+        (pos as nat) + record.spec_view().skip + record.spec_view().xor_bytes.len() <= u64::MAX,
     ensures
         final(output)@ =~= spec_apply_record(old(output)@, pos as nat, record.spec_view()),
         next_pos as nat == (pos as nat) + record.spec_view().skip
@@ -132,7 +119,7 @@ fn apply_record(
 {
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "Verus proves pos + record.skip() < max_size <= u64::MAX < u128::MAX"
+        reason = "Verus proves pos + record.skip() <= u64::MAX < u128::MAX"
     )]
     let start = pos + u128::from(record.skip());
     let xor_bytes = record.xor_bytes();
@@ -146,7 +133,7 @@ fn apply_record(
         invariant
             idx <= xor_bytes@.len(),
             write_pos == start + (idx as u128),
-            (start as nat) + xor_bytes@.len() <= _max_size as nat,
+            (start as nat) + xor_bytes@.len() <= u64::MAX,
             output@.len() == output_len,
             output_len_u128 as nat == output_len as nat,
             before_record.len() == output_len,
@@ -174,7 +161,7 @@ fn apply_record(
         }
         #[expect(
             clippy::arithmetic_side_effects,
-            reason = "Verus proves idx < xor_bytes.len() <= usize::MAX and write_pos < max_size <= u64::MAX"
+            reason = "Verus proves idx < xor_bytes.len() <= usize::MAX and write_pos < u64::MAX"
         )]
         {
             write_pos += 1;
@@ -184,7 +171,7 @@ fn apply_record(
 
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "Verus proves write_pos <= max_size <= u64::MAX so +1 fits in u128"
+        reason = "Verus proves write_pos <= u64::MAX so +1 fits in u128"
     )]
     let next_pos = write_pos + 1;
     next_pos
@@ -198,11 +185,6 @@ fn apply_records(output: &mut [u8], patch: &Patch)
         patch.lemma_well_formed();
     }
     let records = patch.records();
-    let max_size = if patch.source_size() >= patch.target_size() {
-        patch.source_size()
-    } else {
-        patch.target_size()
-    };
     let mut pos: u128 = 0;
     let mut idx: usize = 0;
     let ghost init_seq = old(output)@;
@@ -215,7 +197,6 @@ fn apply_records(output: &mut [u8], patch: &Patch)
         invariant
             idx <= records@.len(),
             patch@.well_formed(),
-            max_size as nat == patch@.max_size(),
             spec_records_well_formed(
                 spec_records(records@).skip(idx as int),
                 pos as nat,
@@ -240,7 +221,7 @@ fn apply_records(output: &mut [u8], patch: &Patch)
             assert(rem[0] == record.spec_view());
             assert(rem.skip(1) =~= spec_records(records@).skip((idx + 1) as int));
         }
-        pos = apply_record(output, pos, record, max_size);
+        pos = apply_record(output, pos, record);
         #[expect(
             clippy::arithmetic_side_effects,
             reason = "Verus proves idx < records.len() <= usize::MAX"
@@ -343,8 +324,7 @@ fn build_diff_records(source: &[u8], target: &[u8]) -> (records: Vec<Record>)
             reason = "Verus proves cursor < max_size <= usize::MAX"
         )]
         let start_from = cursor as usize;
-        let Some((record, _start, end)) = next_diff_record(source, target, max_size, start_from)
-        else {
+        let Some((record, end)) = next_diff_record(source, target, max_size, start_from) else {
             proof {
                 lemma_diff_finish(
                     source@,
@@ -378,7 +358,6 @@ fn build_diff_records(source: &[u8], target: &[u8]) -> (records: Vec<Record>)
                 spec_records(records@),
                 spec_r,
                 cursor as nat,
-                _start as nat,
                 end as nat,
                 max_size as nat,
             );
@@ -467,17 +446,6 @@ fn init_output(input: &[u8], output_size: usize) -> (output: Vec<u8>)
         output.push(0);
     }
     output
-}
-
-#[expect(
-    clippy::as_conversions,
-    reason = "isize::MAX is always non-negative and fits in usize"
-)]
-const fn isize_max_usize() -> (max: usize)
-    ensures
-        max == isize::MAX,
-{
-    isize::MAX as usize
 }
 
 proof fn lemma_apply_records_eq_xor_mask(
@@ -598,18 +566,102 @@ proof fn lemma_diff_finish(
         spec_apply_records(init_fwd, 0, records) =~= target,
         spec_apply_records(init_rev, 0, records) =~= source,
 {
+    lemma_diff_finish_dir(source, target, init_fwd, records, cursor, max_size);
+    lemma_diff_finish_dir(target, source, init_rev, records, cursor, max_size);
+}
+
+proof fn lemma_diff_finish_dir(
+    from: Seq<u8>,
+    to: Seq<u8>,
+    init: Seq<u8>,
+    records: Seq<SpecRecord>,
+    cursor: nat,
+    max_size: nat,
+)
+    requires
+        max_size == spec_max_size(from.len(), to.len()),
+        spec_apply_records(init, 0, records).len() == to.len(),
+        forall|i: int| cursor <= i < max_size ==> spec_pad(from, i) == spec_pad(to, i),
+        forall|i: int|
+            0 <= i < to.len() ==> (#[trigger] spec_apply_records(init, 0, records)[i]) == if i
+                < cursor {
+                to[i]
+            } else {
+                spec_pad(from, i)
+            },
+    ensures
+        spec_apply_records(init, 0, records) =~= to,
+{
     assert forall|i: int|
-        0 <= i < target.len() implies (#[trigger] spec_apply_records(init_fwd, 0, records)[i])
-        == target[i] by {
+        0 <= i < to.len() implies (#[trigger] spec_apply_records(init, 0, records)[i]) == to[i] by {
         if i >= cursor {
-            assert(spec_pad(source, i) == spec_pad(target, i));
+            assert(spec_pad(from, i) == spec_pad(to, i));
         }
     };
+}
+
+proof fn lemma_diff_step_dir(
+    from: Seq<u8>,
+    to: Seq<u8>,
+    init: Seq<u8>,
+    old_records: Seq<SpecRecord>,
+    new_records: Seq<SpecRecord>,
+    spec_r: SpecRecord,
+    cursor: nat,
+    start: nat,
+    end: nat,
+    max_size: nat,
+)
+    requires
+        max_size == spec_max_size(from.len(), to.len()),
+        cursor <= start < end <= max_size,
+        new_records =~= old_records.push(spec_r),
+        cursor == spec_records_end_pos(old_records, 0),
+        spec_r.skip == start - cursor,
+        spec_r.xor_bytes.len() == end - start,
+        forall|i: int| cursor <= i < start ==> spec_pad(from, i) == spec_pad(to, i),
+        end < max_size ==> spec_pad(from, end as int) == spec_pad(to, end as int),
+        forall|k: int|
+            0 <= k < spec_r.xor_bytes.len() ==> spec_r.xor_bytes[k] == (spec_pad(from, start + k)
+                ^ spec_pad(to, start + k)),
+        spec_apply_records(init, 0, old_records).len() == to.len(),
+        forall|i: int|
+            0 <= i < to.len() ==> (#[trigger] spec_apply_records(init, 0, old_records)[i]) == if i
+                < cursor {
+                to[i]
+            } else {
+                spec_pad(from, i)
+            },
+    ensures
+        spec_apply_records(init, 0, new_records).len() == to.len(),
+        forall|i: int|
+            0 <= i < to.len() ==> (#[trigger] spec_apply_records(init, 0, new_records)[i]) == if i
+                < end + 1 {
+                to[i]
+            } else {
+                spec_pad(from, i)
+            },
+{
+    lemma_apply_records_push(init, 0, old_records, spec_r);
+    let old_out = spec_apply_records(init, 0, old_records);
+    let new_out = spec_apply_records(init, 0, new_records);
     assert forall|i: int|
-        0 <= i < source.len() implies (#[trigger] spec_apply_records(init_rev, 0, records)[i])
-        == source[i] by {
-        if i >= cursor {
-            assert(spec_pad(source, i) == spec_pad(target, i));
+        0 <= i < to.len() implies (#[trigger] new_out[i]) == if i < end + 1 {
+        to[i]
+    } else {
+        spec_pad(from, i)
+    } by {
+        if start <= i < end {
+            let f_byte = spec_pad(from, i);
+            let t_byte = spec_pad(to, i);
+            assert(old_out[i] == f_byte);
+            assert(spec_r.xor_bytes[i - start] == (f_byte ^ t_byte));
+            assert((f_byte ^ (f_byte ^ t_byte)) == t_byte) by (bit_vector);
+        } else if cursor <= i < start {
+            assert(spec_pad(from, i) == spec_pad(to, i));
+        } else if i == end {
+            assert(end < max_size);
+            assert(spec_pad(from, i) == spec_pad(to, i));
         }
     };
 }
@@ -623,23 +675,21 @@ proof fn lemma_diff_step(
     new_records: Seq<SpecRecord>,
     spec_r: SpecRecord,
     cursor: nat,
-    start: nat,
     end: nat,
     max_size: nat,
 )
     requires
         max_size == spec_max_size(source.len(), target.len()),
-        cursor <= start < end <= max_size,
+        cursor <= cursor + spec_r.skip < end <= max_size,
         new_records =~= old_records.push(spec_r),
-        spec_r.skip == start - cursor,
-        spec_r.xor_bytes.len() == end - start,
-        forall|i: int| cursor <= i < start ==> spec_pad(source, i) == spec_pad(target, i),
+        spec_r.xor_bytes.len() == end - (cursor + spec_r.skip),
+        forall|i: int| cursor <= i < cursor + spec_r.skip ==> spec_pad(source, i) == spec_pad(target, i),
         end < max_size ==> spec_pad(source, end as int) == spec_pad(target, end as int),
         forall|k: int|
             0 <= k < spec_r.xor_bytes.len() ==> {
-                &&& spec_r.xor_bytes[k] == (spec_pad(source, start + k) ^ spec_pad(
+                &&& spec_r.xor_bytes[k] == (spec_pad(source, cursor + spec_r.skip + k) ^ spec_pad(
                     target,
-                    start + k,
+                    cursor + spec_r.skip + k,
                 ))
                 &&& spec_r.xor_bytes[k] != 0_u8
             },
@@ -697,6 +747,7 @@ proof fn lemma_diff_step(
                 spec_pad(target, i)
             },
 {
+    let start = cursor + spec_r.skip;
     assert(spec_r.xor_bytes.all(|b: u8| b != 0_u8));
     lemma_records_well_formed_push(old_records, 0, max_size, spec_r);
     assert(new_records.drop_last() =~= old_records);
@@ -711,53 +762,38 @@ proof fn lemma_diff_step(
         };
     };
 
-    lemma_apply_records_push(init_fwd, 0, old_records, spec_r);
-    lemma_apply_records_push(init_rev, 0, old_records, spec_r);
-
-    let old_fwd = spec_apply_records(init_fwd, 0, old_records);
-    let old_rev = spec_apply_records(init_rev, 0, old_records);
-    let new_fwd = spec_apply_records(init_fwd, 0, new_records);
-    let new_rev = spec_apply_records(init_rev, 0, new_records);
-
-    assert forall|i: int|
-        0 <= i < target.len() implies (#[trigger] new_fwd[i]) == if i < end + 1 {
-        target[i]
-    } else {
-        spec_pad(source, i)
-    } by {
-        if start <= i < end {
-            let s_byte = spec_pad(source, i);
-            let t_byte = spec_pad(target, i);
-            assert(old_fwd[i] == s_byte);
-            assert(spec_r.xor_bytes[i - start] == (s_byte ^ t_byte));
-            lemma_xor_cancel(s_byte, t_byte);
-        } else if cursor <= i < start {
-            assert(spec_pad(source, i) == spec_pad(target, i));
-        } else if i == end {
-            assert(end < max_size);
-            assert(spec_pad(source, i) == spec_pad(target, i));
-        }
+    lemma_diff_step_dir(
+        source,
+        target,
+        init_fwd,
+        old_records,
+        new_records,
+        spec_r,
+        cursor,
+        start,
+        end,
+        max_size,
+    );
+    assert forall|k: int| 0 <= k < spec_r.xor_bytes.len() implies spec_r.xor_bytes[k] == (spec_pad(
+        target,
+        start + k,
+    ) ^ spec_pad(source, start + k)) by {
+        let s_byte = spec_pad(source, start + k);
+        let t_byte = spec_pad(target, start + k);
+        assert((s_byte ^ t_byte) == (t_byte ^ s_byte)) by (bit_vector);
     };
-
-    assert forall|i: int|
-        0 <= i < source.len() implies (#[trigger] new_rev[i]) == if i < end + 1 {
-        source[i]
-    } else {
-        spec_pad(target, i)
-    } by {
-        if start <= i < end {
-            let s_byte = spec_pad(source, i);
-            let t_byte = spec_pad(target, i);
-            assert(old_rev[i] == t_byte);
-            assert(spec_r.xor_bytes[i - start] == (s_byte ^ t_byte));
-            lemma_xor_cancel(s_byte, t_byte);
-        } else if cursor <= i < start {
-            assert(spec_pad(source, i) == spec_pad(target, i));
-        } else if i == end {
-            assert(end < max_size);
-            assert(spec_pad(source, i) == spec_pad(target, i));
-        }
-    };
+    lemma_diff_step_dir(
+        target,
+        source,
+        init_rev,
+        old_records,
+        new_records,
+        spec_r,
+        cursor,
+        start,
+        end,
+        max_size,
+    );
 }
 
 /// Proves unconditional reversibility for any same-size or growing UPS patch application.
@@ -824,15 +860,6 @@ pub proof fn lemma_spec_apply_reversible(input: Seq<u8>, output: Seq<u8>, patch:
     assert(reversed =~= input);
 }
 
-proof fn lemma_xor_cancel(source_byte: u8, target_byte: u8)
-    ensures
-        (source_byte ^ (source_byte ^ target_byte)) == target_byte,
-        (target_byte ^ (source_byte ^ target_byte)) == source_byte,
-{
-    assert((source_byte ^ (source_byte ^ target_byte)) == target_byte) by (bit_vector);
-    assert((target_byte ^ (source_byte ^ target_byte)) == source_byte) by (bit_vector);
-}
-
 proof fn lemma_xor_nonzero(lhs: u8, rhs: u8)
     requires
         lhs != rhs,
@@ -847,7 +874,7 @@ fn next_diff_record(
     target: &[u8],
     max_size: usize,
     cursor: usize,
-) -> (found: Option<(Record, usize, usize)>)
+) -> (found: Option<(Record, usize)>)
     requires
         max_size == spec_max_size(source@.len(), target@.len()),
         max_size <= MAX_VLV,
@@ -856,10 +883,10 @@ fn next_diff_record(
         match found {
             None => forall|i: int|
                 (cursor as int) <= i < max_size ==> spec_pad(source@, i) == spec_pad(target@, i),
-            Some((record, start, end)) => {
-                &&& cursor <= start < end <= max_size
-                &&& record.spec_view().skip == (start - cursor) as nat
-                &&& record.spec_view().xor_bytes.len() == (end - start) as nat
+            Some((record, end)) => {
+                let start = (cursor as nat) + record.spec_view().skip;
+                &&& (cursor as nat) <= start < (end as nat) <= (max_size as nat)
+                &&& record.spec_view().xor_bytes.len() == (end as nat) - start
                 &&& forall|i: int|
                     (cursor as int) <= i < start ==> spec_pad(source@, i) == spec_pad(target@, i)
                 &&& end < max_size ==> spec_pad(source@, end as int) == spec_pad(
@@ -933,7 +960,7 @@ fn next_diff_record(
         }
     }
 
-    Some((Record::new(skip, xor_bytes), start, end))
+    Some((Record::new(skip, xor_bytes), end))
 }
 
 const fn pad_byte(bytes: &[u8], idx: usize) -> (byte: u8)
@@ -949,17 +976,6 @@ const fn pad_byte(bytes: &[u8], idx: usize) -> (byte: u8)
     } else {
         0
     }
-}
-
-#[expect(
-    clippy::as_conversions,
-    reason = "usize widens losslessly to u128 on all Rust targets"
-)]
-const fn usize_to_u128(value: usize) -> (widened: u128)
-    ensures
-        widened as nat == value as nat,
-{
-    value as u128
 }
 
 }

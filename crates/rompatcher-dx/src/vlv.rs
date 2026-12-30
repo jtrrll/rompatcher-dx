@@ -11,12 +11,9 @@ pub(super) const MAX_VLV_ENCODED_LEN: usize = 10;
 
 const PAYLOAD_MASK: u8 = 0x7F;
 
-/// Errors produced when decoding a `vlv`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VlvError {
-    /// Decoded value exceeds `u64::MAX`.
     Overflow,
-    /// Input ended before a byte with bit 7 set.
     UnexpectedEof,
 }
 
@@ -33,7 +30,6 @@ pub open spec fn spec_encode_vlv(data: nat) -> Seq<u8>
     }
 }
 
-/// Decodes a `vlv` from `raw[start..end]`, returning `(value, next_pos)`.
 pub(super) fn decode_vlv(raw: &[u8], start: usize, end: usize) -> (result: Result<
     (u64, usize),
     VlvError,
@@ -89,13 +85,13 @@ pub(super) fn decode_vlv(raw: &[u8], start: usize, end: usize) -> (result: Resul
 
         let Some(term) = digit.checked_mul(shift) else {
             proof {
-                lemma_decode_term_overflow(raw@, start, pos, end, value, shift, byte, digit);
+                lemma_decode_overflow(raw@, start, pos, end, value, shift, byte, digit, false);
             }
             return Err(VlvError::Overflow);
         };
         let Some(next_value) = value.checked_add(term) else {
             proof {
-                lemma_decode_term_overflow(raw@, start, pos, end, value, shift, byte, digit);
+                lemma_decode_overflow(raw@, start, pos, end, value, shift, byte, digit, false);
             }
             return Err(VlvError::Overflow);
         };
@@ -125,13 +121,13 @@ pub(super) fn decode_vlv(raw: &[u8], start: usize, end: usize) -> (result: Resul
 
         let Some(next_shift) = shift.checked_mul(128) else {
             proof {
-                lemma_decode_continue_overflow(raw@, start, pos, end, value, shift, byte, digit);
+                lemma_decode_overflow(raw@, start, pos, end, value, shift, byte, digit, true);
             }
             return Err(VlvError::Overflow);
         };
         let Some(shifted_value) = next_value.checked_add(next_shift) else {
             proof {
-                lemma_decode_continue_overflow(raw@, start, pos, end, value, shift, byte, digit);
+                lemma_decode_overflow(raw@, start, pos, end, value, shift, byte, digit, true);
             }
             return Err(VlvError::Overflow);
         };
@@ -147,7 +143,6 @@ pub(super) fn decode_vlv(raw: &[u8], start: usize, end: usize) -> (result: Resul
                 shift,
                 byte,
                 digit,
-                term,
                 next_value,
                 next_shift,
                 shifted_value,
@@ -165,7 +160,6 @@ pub(super) fn decode_vlv(raw: &[u8], start: usize, end: usize) -> (result: Resul
     Err(VlvError::UnexpectedEof)
 }
 
-/// Appends the `vlv` encoding of `value` to `out`.
 pub(super) fn encode_vlv(value: u64, out: &mut Vec<u8>)
     ensures
         final(out)@ =~= old(out)@ + spec_encode_vlv(value as nat),
@@ -175,8 +169,6 @@ pub(super) fn encode_vlv(value: u64, out: &mut Vec<u8>)
     loop
         invariant
             initial == old(out)@,
-            out@.len() >= initial.len(),
-            out@.take(initial.len() as int) =~= initial,
             initial + spec_encode_vlv(value as nat) =~= out@ + spec_encode_vlv(data as nat),
         decreases data,
     {
@@ -220,7 +212,7 @@ proof fn lemma_byte_split(byte: u8)
     assert(((byte & 0x80_u8) == 0) ==> (byte == (byte & 0x7F_u8))) by (bit_vector);
 }
 
-proof fn lemma_decode_continue_overflow(
+proof fn lemma_decode_overflow(
     raw: Seq<u8>,
     start: usize,
     pos: usize,
@@ -229,14 +221,19 @@ proof fn lemma_decode_continue_overflow(
     shift: u64,
     byte: u8,
     digit: u64,
+    is_continuation: bool,
 )
     requires
         start <= pos < end <= raw.len(),
         shift >= 1,
         byte == raw[pos as int],
         digit == (byte & PAYLOAD_MASK) as u64,
-        (byte & CONTINUATION_MASK) == 0,
-        (value as nat) + (digit as nat) * (shift as nat) + 128 * (shift as nat) > u64::MAX,
+        is_continuation ==> (byte & CONTINUATION_MASK) == 0,
+        (value as nat) + (digit as nat) * (shift as nat) + (if is_continuation {
+            128 * (shift as nat)
+        } else {
+            0_nat
+        }) > u64::MAX,
         forall|v: nat, rest: Seq<u8>|
             #[trigger] (spec_encode_vlv(v) + rest) =~= raw.subrange(start as int, end as int)
                 ==> exists|rem: nat|
@@ -250,6 +247,11 @@ proof fn lemma_decode_continue_overflow(
             ),
 {
     lemma_byte_split(byte);
+    let min_rem: nat = (digit as nat) + if is_continuation {
+        128_nat
+    } else {
+        0_nat
+    };
     assert forall|v: u64, rest: Seq<u8>|
         #[trigger] (spec_encode_vlv(v as nat) + rest) != raw.subrange(
             start as int,
@@ -265,11 +267,19 @@ proof fn lemma_decode_continue_overflow(
             assert((enc + rest)[0] == enc[0]);
             assert(raw.subrange(pos as int, end as int)[0] == byte);
             assert(enc[0] == byte);
-            assert(rem / 128 >= 1 && rem % 128 == digit as nat);
-            assert(rem >= (digit as nat) + 128);
-            assert(rem * (shift as nat) >= (digit as nat) * (shift as nat) + 128 * (shift as nat)) by (nonlinear_arith)
+            assert(rem >= min_rem);
+            assert(rem * (shift as nat) >= (digit as nat) * (shift as nat) + (if is_continuation {
+                128 * (shift as nat)
+            } else {
+                0_nat
+            })) by (nonlinear_arith)
                 requires
-                    rem >= (digit as nat) + 128,
+                    rem >= min_rem,
+                    min_rem == (digit as nat) + (if is_continuation {
+                        128_nat
+                    } else {
+                        0_nat
+                    }),
                     shift >= 1,
             ;
         }
@@ -324,7 +334,6 @@ proof fn lemma_decode_step(
     old_shift: u64,
     byte: u8,
     digit: u64,
-    term: u64,
     next_value: u64,
     next_shift: u64,
     shifted_value: u64,
@@ -336,8 +345,7 @@ proof fn lemma_decode_step(
         byte == raw[old_pos as int],
         digit == (byte & PAYLOAD_MASK) as u64,
         (byte & CONTINUATION_MASK) == 0,
-        term as nat == (digit as nat) * (old_shift as nat),
-        next_value as nat == (old_value as nat) + (term as nat),
+        next_value as nat == (old_value as nat) + (digit as nat) * (old_shift as nat),
         next_shift as nat == 128 * (old_shift as nat),
         shifted_value as nat == (next_value as nat) + (next_shift as nat),
         forall|rem: nat|
@@ -370,8 +378,7 @@ proof fn lemma_decode_step(
         assert((shifted_value as nat) + rem_next * (next_shift as nat) == (old_value as nat)
             + rem * (old_shift as nat)) by (nonlinear_arith)
             requires
-                term as nat == (digit as nat) * (old_shift as nat),
-                next_value as nat == (old_value as nat) + (term as nat),
+                next_value as nat == (old_value as nat) + (digit as nat) * (old_shift as nat),
                 next_shift as nat == 128 * (old_shift as nat),
                 shifted_value as nat == (next_value as nat) + (next_shift as nat),
                 rem == (digit as nat) + 128 * (rem_next + 1),
@@ -409,8 +416,7 @@ proof fn lemma_decode_step(
         assert(v == (shifted_value as nat) + rem_next * (next_shift as nat)) by (nonlinear_arith)
             requires
                 v == (old_value as nat) + rem * (old_shift as nat),
-                term as nat == (digit as nat) * (old_shift as nat),
-                next_value as nat == (old_value as nat) + (term as nat),
+                next_value as nat == (old_value as nat) + (digit as nat) * (old_shift as nat),
                 next_shift as nat == 128 * (old_shift as nat),
                 shifted_value as nat == (next_value as nat) + (next_shift as nat),
                 rem == (digit as nat) + 128 * (rem_next + 1),
@@ -420,60 +426,6 @@ proof fn lemma_decode_step(
             next_pos as int,
             end as int,
         ));
-    };
-}
-
-proof fn lemma_decode_term_overflow(
-    raw: Seq<u8>,
-    start: usize,
-    pos: usize,
-    end: usize,
-    value: u64,
-    shift: u64,
-    byte: u8,
-    digit: u64,
-)
-    requires
-        start <= pos < end <= raw.len(),
-        shift >= 1,
-        byte == raw[pos as int],
-        digit == (byte & PAYLOAD_MASK) as u64,
-        (value as nat) + (digit as nat) * (shift as nat) > u64::MAX,
-        forall|v: nat, rest: Seq<u8>|
-            #[trigger] (spec_encode_vlv(v) + rest) =~= raw.subrange(start as int, end as int)
-                ==> exists|rem: nat|
-                v == (value as nat) + rem * (shift as nat) && (#[trigger] spec_encode_vlv(rem))
-                    + rest =~= raw.subrange(pos as int, end as int),
-    ensures
-        forall|val: u64, rest: Seq<u8>|
-            #[trigger] (spec_encode_vlv(val as nat) + rest) != raw.subrange(
-                start as int,
-                end as int,
-            ),
-{
-    lemma_byte_split(byte);
-    assert forall|v: u64, rest: Seq<u8>|
-        #[trigger] (spec_encode_vlv(v as nat) + rest) != raw.subrange(
-            start as int,
-            end as int,
-        ) by {
-        if spec_encode_vlv(v as nat) + rest =~= raw.subrange(start as int, end as int) {
-            let rem: nat = choose|rem: nat|
-                v as nat == (value as nat) + rem * (shift as nat) && (#[trigger] spec_encode_vlv(
-                    rem,
-                )) + rest =~= raw.subrange(pos as int, end as int);
-            let enc = spec_encode_vlv(rem);
-            lemma_encode_vlv_len_bounds(rem);
-            assert((enc + rest)[0] == enc[0]);
-            assert(raw.subrange(pos as int, end as int)[0] == byte);
-            assert(enc[0] == byte);
-            assert(rem >= digit as nat);
-            assert(rem * (shift as nat) >= (digit as nat) * (shift as nat)) by (nonlinear_arith)
-                requires
-                    rem >= digit as nat,
-                    shift >= 1,
-            ;
-        }
     };
 }
 
@@ -541,7 +493,6 @@ proof fn lemma_decode_terminate(
     };
 }
 
-/// Proves length bounds for `spec_encode_vlv`.
 pub(super) proof fn lemma_encode_vlv_len_bounds(data: nat)
     ensures
         1 <= spec_encode_vlv(data).len(),
@@ -580,7 +531,6 @@ proof fn lemma_encode_vlv_len_pow(data: nat, max_bytes: nat)
     }
 }
 
-/// Proves that `spec_encode_vlv` is prefix-free and injective.
 pub(super) proof fn lemma_encode_vlv_prefix_unique(
     a: nat,
     rest_a: Seq<u8>,
@@ -638,7 +588,6 @@ spec fn pow128(exp: nat) -> nat
     }
 }
 
-/// Returns the encoded `vlv` byte length of `value` without allocating.
 #[must_use]
 pub(super) const fn vlv_encoded_len(value: u64) -> (len: usize)
     ensures

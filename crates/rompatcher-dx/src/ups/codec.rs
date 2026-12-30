@@ -19,7 +19,7 @@ use super::spec::{
     SpecPatch, SpecRecord, spec_encode, spec_encode_record, spec_encode_records,
     spec_encode_u32_le, spec_encode_without_patch_crc, spec_max_size, spec_records_well_formed,
 };
-use super::{FOOTER_LEN, MAGIC_HEADER, MIN_PATCH_LEN};
+use super::{FOOTER_LEN, MAGIC_HEADER, MIN_PATCH_LEN, isize_max_usize, usize_to_u128};
 
 verus! {
 
@@ -119,6 +119,34 @@ struct DecodeHeader {
     pos_after_target: usize,
     _source_size: u64,
     _target_size: u64,
+}
+
+spec fn spec_header_valid(raw: Seq<u8>, header: DecodeHeader) -> bool {
+    &&& HEADER_LEN < header._pos_after_source < header.pos_after_target <= header.body_end
+    &&& header.body_end + FOOTER_LEN == raw.len()
+    &&& header.max_size as nat == spec_max_size(
+        header._source_size as nat,
+        header._target_size as nat,
+    )
+    &&& raw.subrange(HEADER_LEN as int, header._pos_after_source as int) =~= spec_encode_vlv(
+        header._source_size as nat,
+    )
+    &&& raw.subrange(header._pos_after_source as int, header.pos_after_target as int)
+        =~= spec_encode_vlv(header._target_size as nat)
+}
+
+spec fn spec_prefix_valid(
+    raw: Seq<u8>,
+    header: DecodeHeader,
+    pos_raw: usize,
+    pos_rom: u128,
+    decoded: Seq<SpecRecord>,
+) -> bool {
+    &&& spec_header_valid(raw, header)
+    &&& header.pos_after_target <= pos_raw <= header.body_end
+    &&& spec_records_well_formed(decoded, 0, header.max_size as nat)
+    &&& pos_rom as nat == spec_records_end_pos(decoded, 0)
+    &&& raw.subrange(header.pos_after_target as int, pos_raw as int) =~= spec_encode_records(decoded)
 }
 
 fn check_record_bounds(
@@ -229,7 +257,7 @@ pub fn decode(raw: &[u8]) -> (result: Result<Patch, PatchError>)
             proof {
                 lemma_reject_source_vlv(raw@, body_end);
             }
-            return Err(map_vlv_error(err, HEADER_LEN));
+            return Err(map_vlv_error(err, HEADER_LEN, body_end));
         }
     };
 
@@ -239,7 +267,7 @@ pub fn decode(raw: &[u8]) -> (result: Result<Patch, PatchError>)
             proof {
                 lemma_reject_target_vlv(raw@, pos_after_source, body_end, source_size);
             }
-            return Err(map_vlv_error(err, pos_after_source));
+            return Err(map_vlv_error(err, pos_after_source, body_end));
         }
     };
 
@@ -290,23 +318,8 @@ fn decode_next_record(
     _records: &[Record],
 ) -> (result: Result<(Record, usize, u128), PatchError>)
     requires
-        HEADER_LEN < header._pos_after_source < header.pos_after_target <= pos_raw
-            < header.body_end,
-        header.body_end + FOOTER_LEN == raw@.len(),
-        header.max_size as nat == spec_max_size(
-            header._source_size as nat,
-            header._target_size as nat,
-        ),
-        spec_records_well_formed(spec_records(_records@), 0, header.max_size as nat),
-        pos_rom as nat == spec_records_end_pos(spec_records(_records@), 0),
-        raw@.subrange(HEADER_LEN as int, header._pos_after_source as int) =~= spec_encode_vlv(
-            header._source_size as nat,
-        ),
-        raw@.subrange(header._pos_after_source as int, header.pos_after_target as int)
-            =~= spec_encode_vlv(header._target_size as nat),
-        raw@.subrange(header.pos_after_target as int, pos_raw as int) =~= spec_encode_records(
-            spec_records(_records@),
-        ),
+        spec_prefix_valid(raw@, header, pos_raw, pos_rom, spec_records(_records@)),
+        pos_raw < header.body_end,
     ensures
         match result {
             Ok((record, next_pos_raw, next_pos_rom)) => {
@@ -331,19 +344,9 @@ fn decode_next_record(
         Ok(decoded_vlv) => decoded_vlv,
         Err(err) => {
             proof {
-                lemma_reject_record_vlv(
-                    raw@,
-                    header._pos_after_source,
-                    header.pos_after_target,
-                    pos_raw,
-                    header.body_end,
-                    header._source_size,
-                    header._target_size,
-                    pos_rom,
-                    spec_records(_records@),
-                );
+                lemma_reject_record_vlv(raw@, header, pos_raw, pos_rom, spec_records(_records@));
             }
-            return Err(map_vlv_error(err, pos_raw));
+            return Err(map_vlv_error(err, pos_raw, header.body_end));
         }
     };
 
@@ -352,13 +355,9 @@ fn decode_next_record(
         proof {
             lemma_reject_unterminated_record(
                 raw@,
-                header._pos_after_source,
-                header.pos_after_target,
+                header,
                 pos_raw,
                 xor_start,
-                header.body_end,
-                header._source_size,
-                header._target_size,
                 pos_rom,
                 skip,
                 spec_records(_records@),
@@ -379,15 +378,11 @@ fn decode_next_record(
         proof {
             lemma_reject_oob_record(
                 raw@,
-                header._pos_after_source,
-                header.pos_after_target,
-                header.body_end,
+                header,
                 pos_raw,
                 xor_start,
                 scan,
                 pos_rom,
-                header._source_size,
-                header._target_size,
                 skip,
                 spec_records(_records@),
             );
@@ -411,17 +406,7 @@ fn decode_next_record(
 
 fn decode_records(raw: &[u8], header: DecodeHeader) -> (result: Result<Vec<Record>, PatchError>)
     requires
-        HEADER_LEN < header._pos_after_source < header.pos_after_target <= header.body_end,
-        header.body_end + FOOTER_LEN == raw@.len(),
-        header.max_size as nat == spec_max_size(
-            header._source_size as nat,
-            header._target_size as nat,
-        ),
-        raw@.subrange(HEADER_LEN as int, header._pos_after_source as int) =~= spec_encode_vlv(
-            header._source_size as nat,
-        ),
-        raw@.subrange(header._pos_after_source as int, header.pos_after_target as int)
-            =~= spec_encode_vlv(header._target_size as nat),
+        spec_header_valid(raw@, header),
     ensures
         match result {
             Ok(records) => {
@@ -444,23 +429,7 @@ fn decode_records(raw: &[u8], header: DecodeHeader) -> (result: Result<Vec<Recor
 
     while pos_raw < header.body_end
         invariant
-            HEADER_LEN < header._pos_after_source < header.pos_after_target <= pos_raw
-                <= header.body_end,
-            header.body_end + FOOTER_LEN == raw@.len(),
-            header.max_size as nat == spec_max_size(
-                header._source_size as nat,
-                header._target_size as nat,
-            ),
-            spec_records_well_formed(spec_records(records@), 0, header.max_size as nat),
-            pos_rom as nat == spec_records_end_pos(spec_records(records@), 0),
-            raw@.subrange(HEADER_LEN as int, header._pos_after_source as int) =~= spec_encode_vlv(
-                header._source_size as nat,
-            ),
-            raw@.subrange(header._pos_after_source as int, header.pos_after_target as int)
-                =~= spec_encode_vlv(header._target_size as nat),
-            raw@.subrange(header.pos_after_target as int, pos_raw as int) =~= spec_encode_records(
-                spec_records(records@),
-            ),
+            spec_prefix_valid(raw@, header, pos_raw, pos_rom, spec_records(records@)),
         decreases header.body_end - pos_raw,
     {
         let (record, next_pos_raw, next_pos_rom) =
@@ -638,6 +607,10 @@ fn encoded_len(patch: &Patch) -> (result: Result<usize, PatchError>)
     Ok(total)
 }
 
+#[expect(
+    clippy::missing_asserts_for_indexing,
+    reason = "Verus proves raw.len() >= HEADER_LEN == 4"
+)]
 const fn has_magic_header(raw: &[u8]) -> (matches: bool)
     requires
         raw@.len() >= HEADER_LEN,
@@ -645,123 +618,84 @@ const fn has_magic_header(raw: &[u8]) -> (matches: bool)
         matches <==> (raw@[0] == MAGIC_HEADER[0] && raw@[1] == MAGIC_HEADER[1]
             && raw@[2] == MAGIC_HEADER[2] && raw@[3] == MAGIC_HEADER[3]),
 {
-    let mut idx: usize = 0;
-    while idx < HEADER_LEN
-        invariant
-            idx <= HEADER_LEN <= raw@.len(),
-            forall|i: int| 0 <= i < idx ==> raw@[i] == MAGIC_HEADER[i],
-        decreases HEADER_LEN - idx,
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves raw.len() >= HEADER_LEN == 4"
+    )]
     {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "Verus proves idx < HEADER_LEN <= raw.len()"
-        )]
-        if raw[idx] != MAGIC_HEADER[idx] {
-            return false;
-        }
-        #[expect(
-            clippy::arithmetic_side_effects,
-            reason = "Verus proves idx < HEADER_LEN == 4"
-        )]
-        {
-            idx += 1;
-        }
+        raw[0] == MAGIC_HEADER[0] && raw[1] == MAGIC_HEADER[1] && raw[2] == MAGIC_HEADER[2]
+            && raw[3] == MAGIC_HEADER[3]
     }
-    true
 }
 
-#[expect(
-    clippy::as_conversions,
-    reason = "isize::MAX is always non-negative and fits in usize"
-)]
-const fn isize_max_usize() -> (max: usize)
-    ensures
-        max == isize::MAX,
-{
-    isize::MAX as usize
-}
-
-proof fn lemma_decode_prefix_match(
+proof fn lemma_decode_next_record_exists(
     raw: Seq<u8>,
-    pos_after_source: usize,
-    pos_after_target: usize,
+    header: DecodeHeader,
     pos_raw: usize,
-    body_end: usize,
-    source_size: u64,
-    target_size: u64,
-    decoded: Seq<SpecRecord>,
     pos_rom: u128,
+    decoded: Seq<SpecRecord>,
     patch: SpecPatch,
 )
     requires
-        HEADER_LEN < pos_after_source < pos_after_target <= pos_raw <= body_end,
-        body_end + FOOTER_LEN == raw.len(),
-        spec_records_well_formed(
-            decoded,
-            0,
-            spec_max_size(source_size as nat, target_size as nat),
-        ),
-        pos_rom as nat == spec_records_end_pos(decoded, 0),
-        raw.subrange(HEADER_LEN as int, pos_after_source as int) =~= spec_encode_vlv(
-            source_size as nat,
-        ),
-        raw.subrange(pos_after_source as int, pos_after_target as int) =~= spec_encode_vlv(
-            target_size as nat,
-        ),
-        raw.subrange(pos_after_target as int, pos_raw as int) =~= spec_encode_records(decoded),
+        spec_prefix_valid(raw, header, pos_raw, pos_rom, decoded),
+        pos_raw < header.body_end,
         patch.well_formed(),
         spec_encode(patch) == raw,
     ensures
-        patch.source_size == source_size as nat,
-        patch.target_size == target_size as nat,
-        patch.records.len() >= decoded.len(),
-        patch.records.take(decoded.len() as int) =~= decoded,
-        spec_encode_records(patch.records.skip(decoded.len() as int)) =~= raw.subrange(
-            pos_raw as int,
-            body_end as int,
-        ),
+        patch.source_size == header._source_size as nat,
+        patch.target_size == header._target_size as nat,
+        patch.records.len() > decoded.len(),
+        spec_encode_record(patch.records.skip(decoded.len() as int)[0]) + spec_encode_records(
+            patch.records.skip(decoded.len() as int).skip(1),
+        ) =~= raw.subrange(pos_raw as int, header.body_end as int),
         spec_records_well_formed(
             patch.records.skip(decoded.len() as int),
             pos_rom as nat,
-            spec_max_size(source_size as nat, target_size as nat),
+            header.max_size as nat,
         ),
 {
     lemma_encode_body_split(patch);
-    let mid = raw.subrange(HEADER_LEN as int, body_end as int);
-    assert(mid =~= spec_encode_vlv(source_size as nat) + raw.subrange(
-        pos_after_source as int,
-        body_end as int,
+    let mid = raw.subrange(HEADER_LEN as int, header.body_end as int);
+    assert(mid =~= spec_encode_vlv(header._source_size as nat) + raw.subrange(
+        header._pos_after_source as int,
+        header.body_end as int,
     ));
     assert(mid =~= spec_encode_vlv(patch.source_size) + (spec_encode_vlv(patch.target_size)
         + spec_encode_records(patch.records)));
     lemma_encode_vlv_prefix_unique(
         patch.source_size,
         spec_encode_vlv(patch.target_size) + spec_encode_records(patch.records),
-        source_size as nat,
-        raw.subrange(pos_after_source as int, body_end as int),
+        header._source_size as nat,
+        raw.subrange(header._pos_after_source as int, header.body_end as int),
     );
-    let after_source = raw.subrange(pos_after_source as int, body_end as int);
-    assert(after_source =~= spec_encode_vlv(target_size as nat) + raw.subrange(
-        pos_after_target as int,
-        body_end as int,
+    let after_source = raw.subrange(header._pos_after_source as int, header.body_end as int);
+    assert(after_source =~= spec_encode_vlv(header._target_size as nat) + raw.subrange(
+        header.pos_after_target as int,
+        header.body_end as int,
     ));
     lemma_encode_vlv_prefix_unique(
         patch.target_size,
         spec_encode_records(patch.records),
-        target_size as nat,
-        raw.subrange(pos_after_target as int, body_end as int),
+        header._target_size as nat,
+        raw.subrange(header.pos_after_target as int, header.body_end as int),
     );
-    let max_size = spec_max_size(source_size as nat, target_size as nat);
-    lemma_records_wf_all_nonzero(decoded, 0, max_size);
-    lemma_records_wf_all_nonzero(patch.records, 0, max_size);
-    assert(spec_encode_records(decoded) + raw.subrange(pos_raw as int, body_end as int)
+    lemma_records_wf_all_nonzero(decoded, 0, header.max_size as nat);
+    lemma_records_wf_all_nonzero(patch.records, 0, header.max_size as nat);
+    assert(spec_encode_records(decoded) + raw.subrange(pos_raw as int, header.body_end as int)
         =~= spec_encode_records(patch.records));
     lemma_encode_records_prefix_match(
         decoded,
-        raw.subrange(pos_raw as int, body_end as int),
+        raw.subrange(pos_raw as int, header.body_end as int),
         patch.records,
     );
-    lemma_records_wf_split(patch.records, decoded.len() as int, 0, max_size);
+    lemma_records_wf_split(patch.records, decoded.len() as int, 0, header.max_size as nat);
+    let rem = patch.records.skip(decoded.len() as int);
+    assert(rem.len() > 0) by {
+        if rem.len() == 0 {
+            assert(spec_encode_records(rem).len() == 0);
+        }
+    };
+    lemma_encode_records_cons(rem);
 }
 
 proof fn lemma_encode_body_split(patch: SpecPatch)
@@ -962,45 +896,17 @@ proof fn lemma_encode_records_unique(a: Seq<SpecRecord>, b: Seq<SpecRecord>)
         spec_encode_records(a) =~= spec_encode_records(b),
     ensures
         a =~= b,
-    decreases a.len(),
 {
-    if a.len() == 0 {
-        if b.len() > 0 {
-            lemma_encode_records_cons(b);
-            assert(spec_encode_record(b[0]).len() >= 1);
+    assert(spec_encode_records(a) + Seq::empty() =~= spec_encode_records(b));
+    lemma_encode_records_prefix_match(a, Seq::empty(), b);
+    let tail = b.skip(a.len() as int);
+    assert(tail.len() == 0) by {
+        if tail.len() > 0 {
+            lemma_encode_records_cons(tail);
+            assert(spec_encode_record(tail[0]).len() >= 1);
         }
-    } else if b.len() == 0 {
-        lemma_encode_records_cons(a);
-        assert(spec_encode_record(a[0]).len() >= 1);
-    } else {
-        lemma_encode_records_cons(a);
-        lemma_encode_records_cons(b);
-        assert(a[0].xor_bytes.all(|byte: u8| byte != 0_u8));
-        assert(b[0].xor_bytes.all(|byte: u8| byte != 0_u8));
-        lemma_encode_record_unique(
-            a[0],
-            spec_encode_records(a.skip(1)),
-            b[0],
-            spec_encode_records(b.skip(1)),
-        );
-        assert(a.skip(1).all(|r: SpecRecord| r.xor_bytes.all(|byte: u8| byte != 0_u8))) by {
-            assert forall|i: int| 0 <= i < a.skip(1).len() implies (#[trigger] a.skip(
-                1,
-            )[i]).xor_bytes.all(|byte: u8| byte != 0_u8) by {
-                assert(a.skip(1)[i] == a[i + 1]);
-            };
-        };
-        assert(b.skip(1).all(|r: SpecRecord| r.xor_bytes.all(|byte: u8| byte != 0_u8))) by {
-            assert forall|i: int| 0 <= i < b.skip(1).len() implies (#[trigger] b.skip(
-                1,
-            )[i]).xor_bytes.all(|byte: u8| byte != 0_u8) by {
-                assert(b.skip(1)[i] == b[i + 1]);
-            };
-        };
-        lemma_encode_records_unique(a.skip(1), b.skip(1));
-        assert(a =~= seq![a[0]] + a.skip(1));
-        assert(b =~= seq![b[0]] + b.skip(1));
-    }
+    };
+    assert(b.take(a.len() as int) =~= b);
 }
 
 proof fn lemma_encode_u32_le_unique(a: u32, b: u32)
@@ -1090,68 +996,32 @@ proof fn lemma_reject_magic(raw: Seq<u8>)
 
 proof fn lemma_reject_oob_record(
     raw: Seq<u8>,
-    pos_after_source: usize,
-    pos_after_target: usize,
-    body_end: usize,
+    header: DecodeHeader,
     pos_raw: usize,
     xor_start: usize,
     scan: usize,
     pos_rom: u128,
-    source_size: u64,
-    target_size: u64,
     skip: u64,
     decoded: Seq<SpecRecord>,
 )
     requires
-        HEADER_LEN < pos_after_source < pos_after_target <= pos_raw < xor_start <= scan < body_end,
-        body_end + FOOTER_LEN == raw.len(),
-        spec_records_well_formed(
-            decoded,
-            0,
-            spec_max_size(source_size as nat, target_size as nat),
-        ),
-        pos_rom as nat == spec_records_end_pos(decoded, 0),
-        raw.subrange(HEADER_LEN as int, pos_after_source as int) =~= spec_encode_vlv(
-            source_size as nat,
-        ),
-        raw.subrange(pos_after_source as int, pos_after_target as int) =~= spec_encode_vlv(
-            target_size as nat,
-        ),
-        raw.subrange(pos_after_target as int, pos_raw as int) =~= spec_encode_records(decoded),
+        spec_prefix_valid(raw, header, pos_raw, pos_rom, decoded),
+        pos_raw < xor_start <= scan < header.body_end,
         raw.subrange(pos_raw as int, xor_start as int) =~= spec_encode_vlv(skip as nat),
         forall|i: int| xor_start <= i < scan ==> raw[i] != 0u8,
         raw[scan as int] == 0u8,
-        !((pos_rom as nat) < spec_max_size(source_size as nat, target_size as nat) && (skip as nat)
-            < spec_max_size(source_size as nat, target_size as nat) - (pos_rom as nat) && (
-            (scan - xor_start) as nat
-        ) <= spec_max_size(source_size as nat, target_size as nat) - ((pos_rom as nat) + (
-            skip as nat
-        ))),
+        !((pos_rom as nat) < (header.max_size as nat) && (skip as nat) < (header.max_size as nat)
+            - (pos_rom as nat) && ((scan - xor_start) as nat) <= (header.max_size as nat) - ((
+            pos_rom as nat
+        ) + (skip as nat))),
     ensures
         forall|patch: SpecPatch| #[trigger] patch.well_formed() ==> spec_encode(patch) != raw,
 {
     assert forall|patch: SpecPatch|
         #[trigger] patch.well_formed() implies spec_encode(patch) != raw by {
         if spec_encode(patch) == raw {
-            lemma_decode_prefix_match(
-                raw,
-                pos_after_source,
-                pos_after_target,
-                pos_raw,
-                body_end,
-                source_size,
-                target_size,
-                decoded,
-                pos_rom,
-                patch,
-            );
+            lemma_decode_next_record_exists(raw, header, pos_raw, pos_rom, decoded, patch);
             let rem = patch.records.skip(decoded.len() as int);
-            assert(rem.len() > 0) by {
-                if rem.len() == 0 {
-                    assert(spec_encode_records(rem).len() == 0);
-                }
-            };
-            lemma_encode_records_cons(rem);
             let next_r = rem[0];
             let cand = SpecRecord {
                 skip: skip as nat,
@@ -1164,19 +1034,15 @@ proof fn lemma_reject_oob_record(
                 };
             };
             assert(spec_encode_record(cand) =~= raw.subrange(pos_raw as int, (scan + 1) as int));
-            assert(raw.subrange(pos_raw as int, body_end as int) =~= raw.subrange(
+            assert(raw.subrange(pos_raw as int, header.body_end as int) =~= raw.subrange(
                 pos_raw as int,
                 (scan + 1) as int,
-            ) + raw.subrange((scan + 1) as int, body_end as int));
-            assert(spec_encode_record(next_r) + spec_encode_records(rem.skip(1)) =~= raw.subrange(
-                pos_raw as int,
-                body_end as int,
-            ));
+            ) + raw.subrange((scan + 1) as int, header.body_end as int));
             lemma_encode_record_unique(
                 next_r,
                 spec_encode_records(rem.skip(1)),
                 cand,
-                raw.subrange((scan + 1) as int, body_end as int),
+                raw.subrange((scan + 1) as int, header.body_end as int),
             );
             assert(next_r == cand);
             assert(spec_records_well_formed(rem, pos_rom as nat, patch.max_size()));
@@ -1218,35 +1084,18 @@ proof fn lemma_reject_patch_crc(
 
 proof fn lemma_reject_record_vlv(
     raw: Seq<u8>,
-    pos_after_source: usize,
-    pos_after_target: usize,
+    header: DecodeHeader,
     pos_raw: usize,
-    body_end: usize,
-    source_size: u64,
-    target_size: u64,
     pos_rom: u128,
     decoded: Seq<SpecRecord>,
 )
     requires
-        HEADER_LEN < pos_after_source < pos_after_target <= pos_raw < body_end,
-        body_end + FOOTER_LEN == raw.len(),
-        spec_records_well_formed(
-            decoded,
-            0,
-            spec_max_size(source_size as nat, target_size as nat),
-        ),
-        pos_rom as nat == spec_records_end_pos(decoded, 0),
-        raw.subrange(HEADER_LEN as int, pos_after_source as int) =~= spec_encode_vlv(
-            source_size as nat,
-        ),
-        raw.subrange(pos_after_source as int, pos_after_target as int) =~= spec_encode_vlv(
-            target_size as nat,
-        ),
-        raw.subrange(pos_after_target as int, pos_raw as int) =~= spec_encode_records(decoded),
+        spec_prefix_valid(raw, header, pos_raw, pos_rom, decoded),
+        pos_raw < header.body_end,
         forall|val: u64, rest: Seq<u8>|
             #[trigger] (spec_encode_vlv(val as nat) + rest) != raw.subrange(
                 pos_raw as int,
-                body_end as int,
+                header.body_end as int,
             ),
     ensures
         forall|patch: SpecPatch| #[trigger] patch.well_formed() ==> spec_encode(patch) != raw,
@@ -1254,35 +1103,18 @@ proof fn lemma_reject_record_vlv(
     assert forall|patch: SpecPatch|
         #[trigger] patch.well_formed() implies spec_encode(patch) != raw by {
         if spec_encode(patch) == raw {
-            lemma_decode_prefix_match(
-                raw,
-                pos_after_source,
-                pos_after_target,
-                pos_raw,
-                body_end,
-                source_size,
-                target_size,
-                decoded,
-                pos_rom,
-                patch,
-            );
+            lemma_decode_next_record_exists(raw, header, pos_raw, pos_rom, decoded, patch);
             let rem = patch.records.skip(decoded.len() as int);
-            assert(rem.len() > 0) by {
-                if rem.len() == 0 {
-                    assert(spec_encode_records(rem).len() == 0);
-                }
-            };
-            lemma_encode_records_cons(rem);
             let next_r = rem[0];
             let after_skip = next_r.xor_bytes + seq![0_u8] + spec_encode_records(rem.skip(1));
             assert(spec_encode_vlv(next_r.skip) + after_skip =~= raw.subrange(
                 pos_raw as int,
-                body_end as int,
+                header.body_end as int,
             ));
             let skip_u64 = next_r.skip as u64;
             assert(spec_encode_vlv(skip_u64 as nat) + after_skip =~= raw.subrange(
                 pos_raw as int,
-                body_end as int,
+                header.body_end as int,
             ));
         }
     };
@@ -1382,86 +1214,56 @@ proof fn lemma_reject_target_vlv(
 
 proof fn lemma_reject_unterminated_record(
     raw: Seq<u8>,
-    pos_after_source: usize,
-    pos_after_target: usize,
+    header: DecodeHeader,
     pos_raw: usize,
     xor_start: usize,
-    body_end: usize,
-    source_size: u64,
-    target_size: u64,
     pos_rom: u128,
     skip: u64,
     decoded: Seq<SpecRecord>,
 )
     requires
-        HEADER_LEN < pos_after_source < pos_after_target <= pos_raw < xor_start <= body_end,
-        body_end + FOOTER_LEN == raw.len(),
-        spec_records_well_formed(
-            decoded,
-            0,
-            spec_max_size(source_size as nat, target_size as nat),
-        ),
-        pos_rom as nat == spec_records_end_pos(decoded, 0),
-        raw.subrange(HEADER_LEN as int, pos_after_source as int) =~= spec_encode_vlv(
-            source_size as nat,
-        ),
-        raw.subrange(pos_after_source as int, pos_after_target as int) =~= spec_encode_vlv(
-            target_size as nat,
-        ),
-        raw.subrange(pos_after_target as int, pos_raw as int) =~= spec_encode_records(decoded),
+        spec_prefix_valid(raw, header, pos_raw, pos_rom, decoded),
+        pos_raw < xor_start <= header.body_end,
         raw.subrange(pos_raw as int, xor_start as int) =~= spec_encode_vlv(skip as nat),
-        forall|i: int| xor_start <= i < body_end ==> raw[i] != 0_u8,
+        forall|i: int| xor_start <= i < header.body_end ==> raw[i] != 0_u8,
     ensures
         forall|patch: SpecPatch| #[trigger] patch.well_formed() ==> spec_encode(patch) != raw,
 {
     assert forall|patch: SpecPatch|
         #[trigger] patch.well_formed() implies spec_encode(patch) != raw by {
         if spec_encode(patch) == raw {
-            lemma_decode_prefix_match(
-                raw,
-                pos_after_source,
-                pos_after_target,
-                pos_raw,
-                body_end,
-                source_size,
-                target_size,
-                decoded,
-                pos_rom,
-                patch,
-            );
+            lemma_decode_next_record_exists(raw, header, pos_raw, pos_rom, decoded, patch);
             let rem = patch.records.skip(decoded.len() as int);
-            assert(rem.len() > 0) by {
-                if rem.len() == 0 {
-                    assert(spec_encode_records(rem).len() == 0);
-                }
-            };
-            lemma_encode_records_cons(rem);
             let next_r = rem[0];
             let after_skip = next_r.xor_bytes + seq![0_u8] + spec_encode_records(rem.skip(1));
             assert(spec_encode_vlv(next_r.skip) + after_skip =~= raw.subrange(
                 pos_raw as int,
-                body_end as int,
+                header.body_end as int,
             ));
-            assert(spec_encode_vlv(skip as nat) + raw.subrange(xor_start as int, body_end as int)
-                =~= raw.subrange(pos_raw as int, body_end as int));
+            assert(spec_encode_vlv(skip as nat) + raw.subrange(
+                xor_start as int,
+                header.body_end as int,
+            ) =~= raw.subrange(pos_raw as int, header.body_end as int));
             lemma_encode_vlv_prefix_unique(
                 next_r.skip,
                 after_skip,
                 skip as nat,
-                raw.subrange(xor_start as int, body_end as int),
+                raw.subrange(xor_start as int, header.body_end as int),
             );
             let zero_idx = xor_start + next_r.xor_bytes.len();
-            assert(zero_idx < body_end);
+            assert(zero_idx < header.body_end);
             assert(after_skip[next_r.xor_bytes.len() as int] == 0_u8);
             assert(raw[zero_idx as int] == 0_u8);
         }
     };
 }
 
-const fn map_vlv_error(err: VlvError, offset: usize) -> PatchError {
+const fn map_vlv_error(err: VlvError, start_offset: usize, eof_offset: usize) -> PatchError {
     match err {
-        VlvError::Overflow => PatchError::VarintOverflow { offset },
-        VlvError::UnexpectedEof => PatchError::UnexpectedEof { offset },
+        VlvError::Overflow => PatchError::VarintOverflow {
+            offset: start_offset,
+        },
+        VlvError::UnexpectedEof => PatchError::UnexpectedEof { offset: eof_offset },
     }
 }
 
@@ -1504,21 +1306,15 @@ fn read_u32_le(raw: &[u8], offset: usize) -> (value: u32)
         | (u32::from(b3) << 24_u32);
     proof {
         assert(
-            ((b0 as u32) | ((b1 as u32) << 8_u32) | ((b2 as u32) << 16_u32) | ((b3 as u32)
-                << 24_u32)) & 0xFF_u32 == b0 as u32
-        ) by (bit_vector);
-        assert(
-            (((b0 as u32) | ((b1 as u32) << 8_u32) | ((b2 as u32) << 16_u32) | ((b3 as u32)
-                << 24_u32)) >> 8_u32) & 0xFF_u32 == b1 as u32
-        ) by (bit_vector);
-        assert(
-            (((b0 as u32) | ((b1 as u32) << 8_u32) | ((b2 as u32) << 16_u32) | ((b3 as u32)
-                << 24_u32)) >> 16_u32) & 0xFF_u32 == b2 as u32
-        ) by (bit_vector);
-        assert(
-            (((b0 as u32) | ((b1 as u32) << 8_u32) | ((b2 as u32) << 16_u32) | ((b3 as u32)
-                << 24_u32)) >> 24_u32) & 0xFF_u32 == b3 as u32
-        ) by (bit_vector);
+            (value & 0xFF_u32) == (b0 as u32) && ((value >> 8_u32) & 0xFF_u32) == (b1 as u32) && (
+                (value >> 16_u32) & 0xFF_u32
+            ) == (b2 as u32) && ((value >> 24_u32) & 0xFF_u32) == (b3 as u32)
+        ) by (bit_vector)
+            requires
+                value == (b0 as u32) | ((b1 as u32) << 8_u32) | ((b2 as u32) << 16_u32) | ((
+                    b3 as u32
+                ) << 24_u32),
+        ;
     }
     value
 }
@@ -1551,17 +1347,6 @@ const fn scan_xor_end(raw: &[u8], xor_start: usize, body_end: usize) -> (scan: u
         }
     }
     scan
-}
-
-#[expect(
-    clippy::as_conversions,
-    reason = "usize widens losslessly to u128 on all Rust targets"
-)]
-const fn usize_to_u128(value: usize) -> (widened: u128)
-    ensures
-        widened as nat == value as nat,
-{
-    value as u128
 }
 
 }

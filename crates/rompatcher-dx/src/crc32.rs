@@ -85,7 +85,6 @@ const fn build_crc32_table() -> (table: [u32; 256])
     table
 }
 
-/// Computes the CRC-32/ISO-HDLC checksum of `bytes`.
 #[must_use]
 pub(super) fn crc32(bytes: &[u8]) -> (checksum: u32)
     ensures

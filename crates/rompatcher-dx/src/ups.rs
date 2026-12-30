@@ -7,7 +7,7 @@ mod ops;
 #[cfg(verus_only)]
 pub mod spec;
 
-use vstd::prelude::verus;
+use vstd::prelude::*;
 
 pub use codec::{decode, encode};
 pub use error::PatchError;
@@ -36,5 +36,27 @@ pub const MIN_PATCH_LEN: usize = 18;
 
 /// Byte length of the three trailing CRC-32 checksums.
 pub const FOOTER_LEN: usize = 12;
+
+#[expect(
+    clippy::as_conversions,
+    reason = "isize::MAX is always non-negative and fits in usize"
+)]
+pub(super) const fn isize_max_usize() -> (max: usize)
+    ensures
+        max == isize::MAX,
+{
+    isize::MAX as usize
+}
+
+#[expect(
+    clippy::as_conversions,
+    reason = "usize widens losslessly to u128 on all Rust targets"
+)]
+pub(super) const fn usize_to_u128(value: usize) -> (widened: u128)
+    ensures
+        widened as nat == value as nat,
+{
+    value as u128
+}
 
 }

@@ -210,7 +210,7 @@ impl Record {
     }
 
     #[must_use]
-    pub(super) fn clone_record(&self) -> (cloned: Self)
+    fn clone_record(&self) -> (cloned: Self)
         ensures
             cloned.spec_view() == self.spec_view(),
     {
