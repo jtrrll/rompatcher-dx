@@ -3,6 +3,8 @@ use std::num::NonZeroU16;
 use vstd::prelude::*;
 use vstd::slice::slice_to_vec;
 
+#[cfg(verus_only)]
+use super::model::spec_records;
 use super::model::{Offset, Payload, Record};
 #[cfg(verus_only)]
 use super::spec::{
@@ -28,7 +30,7 @@ pub fn encode(patch: &Patch) -> (result: Result<Vec<u8>, PatchError>)
     ensures
         match result {
             Ok(bytes) => bytes@ =~= spec_encode(patch@),
-            Err(_) => spec_encode(patch@).len() > usize::MAX,
+            Err(_) => spec_encode(patch@).len() > isize::MAX,
         },
 {
     let Some(total_len) = encoded_len(patch) else {
@@ -212,8 +214,8 @@ fn encode_record(record: &Record, output: &mut Vec<u8>)
 fn encoded_len(patch: &Patch) -> (len: Option<usize>)
     ensures
         match len {
-            Some(total) => total as nat == spec_encode(patch@).len(),
-            None => spec_encode(patch@).len() > usize::MAX,
+            Some(total) => total as nat == spec_encode(patch@).len() && total <= isize::MAX,
+            None => spec_encode(patch@).len() > isize::MAX,
         },
 {
     let trailer_len: usize = match patch.truncate() {
@@ -261,6 +263,9 @@ fn encoded_len(patch: &Patch) -> (len: Option<usize>)
 
     proof {
         assert(patch@.records.take(records.len() as int) =~= patch@.records);
+    }
+    if isize::try_from(total).is_err() {
+        return None;
     }
     Some(total)
 }
@@ -456,10 +461,6 @@ fn take_vec(raw: &[u8], pos: usize, len: usize) -> (result: Result<(Vec<u8>, usi
     }
     let next_pos = pos + len;
     Ok((slice_to_vec(&raw[pos..next_pos]), next_pos))
-}
-
-spec fn spec_records(records: Seq<Record>) -> Seq<SpecRecord> {
-    records.map_values(|r: Record| r.spec_view())
 }
 
 spec fn spec_encode_tail(patch: SpecPatch) -> Seq<u8> {

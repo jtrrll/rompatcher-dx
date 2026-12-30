@@ -12,6 +12,8 @@ use vstd::prelude::verus;
 pub use codec::{decode, encode};
 pub use error::PatchError;
 pub use model::Patch;
+#[cfg(verus_only)]
+pub use ops::spec_expressible;
 pub use ops::{apply, create};
 
 verus! {

@@ -26,7 +26,7 @@ impl View for Patch {
 
     closed spec fn view(&self) -> SpecPatch {
         SpecPatch {
-            records: self.records@.map_values(|record: Record| record.spec_view()),
+            records: spec_records(self.records@),
             truncate: match self.truncate {
                 Some(offset) => Some(offset.get() as nat),
                 None => None,
@@ -50,7 +50,7 @@ impl Patch {
     pub(super) const fn new(records: Vec<Record>, truncate: Option<Offset>) -> (patch: Self)
         ensures
             patch@ == (SpecPatch {
-                records: records@.map_values(|record: Record| record.spec_view()),
+                records: spec_records(records@),
                 truncate: match truncate {
                     Some(offset) => Some(offset.get() as nat),
                     None => None,
@@ -68,7 +68,7 @@ impl Patch {
     #[must_use]
     pub(super) fn records(&self) -> (records: &[Record])
         ensures
-            records@.map_values(|record: Record| record.spec_view()) == self@.records,
+            spec_records(records@) == self@.records,
             records@.all(|record: Record| record.spec_view().well_formed()),
     {
         proof {
@@ -277,6 +277,10 @@ impl Payload {
         }
         Some(Self(bytes))
     }
+}
+
+pub(super) open spec fn spec_records(records: Seq<Record>) -> Seq<SpecRecord> {
+    records.map_values(|record: Record| record.spec_view())
 }
 
 proof fn lemma_records_well_formed(tracked records: &Vec<Record>)
