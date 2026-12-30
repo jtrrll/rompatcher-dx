@@ -1,7 +1,19 @@
+#![cfg_attr(
+    verus_only,
+    expect(
+        missing_docs,
+        reason = "Verus generates undocumented enum accessor methods for PatchError"
+    )
+)]
+
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
+use vstd::prelude::verus;
+
 use super::{MAX_END, MAX_OFFSET};
+
+verus! {
 
 /// Errors produced by IPS decoding, encoding, application, or creation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,8 +41,10 @@ pub enum PatchError {
     /// A run-length encoded record specified a zero repetition count.
     ZeroRunLength {
         /// 24-bit ROM offset of the zero-length run-length encoded record.
-        offset: u32,
+        offset: usize,
     },
+}
+
 }
 
 impl Display for PatchError {

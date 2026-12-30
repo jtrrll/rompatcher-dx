@@ -20,7 +20,11 @@ verus! {
 pub const MAGIC_HEADER: [u8; 5] = *b"PATCH";
 
 /// Wire end-of-patch sentinel.
-pub const EOF_MARKER: [u8; 3] = *b"EOF";
+#[expect(
+    clippy::byte_char_slices,
+    reason = "Verus unfolds array literals element-wise for proofs, unlike *b\"...\""
+)]
+pub const EOF_MARKER: [u8; 3] = [b'E', b'O', b'F'];
 
 /// Numeric value of the EOF sentinel.
 pub const EOF_OFFSET: u32 = 0x45_4F46;
