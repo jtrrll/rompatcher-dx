@@ -1,5 +1,3 @@
-%YAML 1.1
----
 name: Save Nix binary cache
 description: Adds outputs built by nix-fast-build to a file-based Nix binary cache, leaving out paths cache.nixos.org already serves, and saves it
 inputs:

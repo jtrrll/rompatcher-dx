@@ -33,6 +33,7 @@ in
   projectRootFile = "flake.nix";
 
   programs = {
+    actionlint.enable = true;
     deadnix.enable = true;
     statix.enable = true;
     nixfmt = {
@@ -42,6 +43,7 @@ in
     rustfmt.enable = true;
     taplo.enable = true;
     rumdl-format.enable = true;
+    yamlfmt.enable = true;
   };
 
   settings.formatter.clippy = {
