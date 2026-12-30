@@ -62,7 +62,7 @@ rustPlatform.buildRustPackage {
     homepage = "https://github.com/jtrrll/rompatcher-dx";
     license = lib.licenses.agpl3Only;
     mainProgram = "rompatcher-dx";
-    platforms = lib.platforms.unix;
+    platforms = lib.platforms.unix ++ lib.platforms.windows;
     sourceProvenance = [ lib.sourceTypes.fromSource ];
   };
 }

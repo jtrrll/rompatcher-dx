@@ -115,39 +115,51 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            flake-attr: .#legacyPackages.x86_64-linux.pkgsStatic.rompatcher-dx
+            archive-format: tar.gz
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            flake-attr: .#legacyPackages.aarch64-linux.pkgsStatic.rompatcher-dx
+            archive-format: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+            flake-attr: .#legacyPackages.aarch64-darwin.rompatcher-dx
+            archive-format: tar.gz
+          - os: ubuntu-latest
+            target: x86_64-pc-windows-gnu
+            flake-attr: .#legacyPackages.x86_64-linux.pkgsCross.mingw-ucrt-x86_64.rompatcher-dx
+            archive-format: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: DeterminateSystems/nix-installer-action@v23
         with:
-          targets: ${{ matrix.target }}
-      - name: Test workspace
-        run: cargo test --workspace --locked
+          extra-conf: |
+            allow-import-from-derivation = false
       - name: Build release binary
-        run: cargo build --release --locked --package rompatcher-dx-cli --target ${{ matrix.target }}
+        env:
+          FLAKE_ATTR: ${{ matrix.flake-attr }}
+        run: nix build --print-build-logs "$FLAKE_ATTR"
       - name: Package release archive
         shell: bash
         env:
+          ARCHIVE_FORMAT: ${{ matrix.archive-format }}
           TAG: ${{ needs.prepare.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           pkg="rompatcher-dx-${TAG}-${TARGET}"
           mkdir -p "dist/${pkg}"
-          if [ "${RUNNER_OS}" = "Windows" ]; then
-            cp "target/${TARGET}/release/rompatcher-dx.exe" LICENSE README.md "dist/${pkg}/"
+          install -m 644 LICENSE README.md "dist/${pkg}/"
+          if [ "$ARCHIVE_FORMAT" = "zip" ]; then
+            install -m 755 result/bin/rompatcher-dx.exe "dist/${pkg}/rompatcher-dx.exe"
             archive="${pkg}.zip"
-            pwsh -NoProfile -Command "Compress-Archive -Path 'dist/${pkg}' -DestinationPath 'dist/${archive}'"
+            repo_root="$PWD"
+            (cd dist && nix run --inputs-from "$repo_root" nixpkgs#zip -- -r "${archive}" "${pkg}")
           else
-            cp "target/${TARGET}/release/rompatcher-dx" LICENSE README.md "dist/${pkg}/"
+            install -m 755 result/bin/rompatcher-dx "dist/${pkg}/rompatcher-dx"
             archive="${pkg}.tar.gz"
             tar -C dist -czf "dist/${archive}" "${pkg}"
           fi
