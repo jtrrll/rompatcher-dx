@@ -778,6 +778,18 @@ proof fn lemma_finish_decode(raw: Seq<u8>, pos: int, patch: SpecPatch)
             #[trigger] other.well_formed() && spec_encode(other) =~= raw ==> other == patch,
 {
     assert(spec_encode_u24(EOF_OFFSET as nat) =~= EOF_MARKER@);
+    match patch.truncate {
+        Some(limit) => {
+            assert(raw =~= raw.take(pos) + raw.subrange(pos, pos + 3) + raw.subrange(pos + 3, pos + 6));
+            assert(spec_encode(patch) =~= MAGIC_HEADER@ + spec_encode_records(patch.records)
+                + EOF_MARKER@ + spec_encode_u24(limit));
+        }
+        None => {
+            assert(raw =~= raw.take(pos) + raw.subrange(pos, pos + 3));
+            assert(spec_encode(patch) =~= MAGIC_HEADER@ + spec_encode_records(patch.records)
+                + EOF_MARKER@);
+        }
+    }
     assert(spec_encode(patch) =~= raw);
     assert forall|other: SpecPatch|
         #[trigger] other.well_formed() && spec_encode(other) =~= raw implies other == patch by {
