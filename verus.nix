@@ -9,39 +9,39 @@
   zlib,
 }:
 let
-  version = "0.2026.11.02.8bf68ee";
-  rustVersion = "1.99.1";
-  rustDistDate = "2026-10-15";
+  version = "0.2026.12.27.fb52791";
+  rustVersion = "1.100.1";
+  rustDistDate = "2026-11-27";
 
   sources = {
     aarch64-darwin = {
       verusPlatform = "arm64-macos";
-      verusHash = "sha256-QIlKURRpQNPWIiIU/3YGmhMd6NVIpEj1R7RdCvKTDz8=";
+      verusHash = "sha256-WMftmNraZpmnYUT44WNb83dR0EhnvIyj2ZWRapd5H58=";
       rustTarget = "aarch64-apple-darwin";
       rustHashes = {
-        rustc = "sha256-I5SKCpwWL9KVLe+z+wRixE6Pz9Gkq4onSh4b2yz4EKM=";
-        rust-std = "sha256-/nnWq1oDId4mRjmZ2MESuK0+r7y8+CLWaiMAtF3eEDE=";
-        cargo = "sha256-aF5WPZTbHwA/+l9YMUOe7AJWm5lQtphnlTyCEyacHq8=";
+        rustc = "sha256-SKSZZWTBq8pMwSf7bEoHT6PzClpOKFQTUkEFB92ZQgE=";
+        rust-std = "sha256-gJWhsppOqMySM1FaR6rMdwjC/3mlubkUJCzk3/Fie4Q=";
+        cargo = "sha256-ysP1BxdzvOKDVH1wd8ZQN2LUFvMOr2z9sPynZkvRiH8=";
       };
     };
     aarch64-linux = {
       verusPlatform = "arm64-linux";
-      verusHash = "sha256-oPeng3aQhXtbC3hf+MG/uTlR5yL4udF1ZYzC/rse8F4=";
+      verusHash = "sha256-mwcruPWVUnqPCNxTdvDrPCMSoHpZ2PJ+f8R2FnC8nBA=";
       rustTarget = "aarch64-unknown-linux-gnu";
       rustHashes = {
-        rustc = "sha256-rNzf4Jrh8QOqmit/iJA6lYi8LpkoivEOb79VFOLknyU=";
-        rust-std = "sha256-4lZoR3CD1qnduHub65wAdCIl84IzzLS/ujr6egdCf1I=";
-        cargo = "sha256-UVaDLgwSVOm0mnntq9xtTDXzL4/BzzynAPJo/5YIerA=";
+        rustc = "sha256-HBlcZCcE4p2Qj3hOTfaz/ZC8eS+KyKGyIrHfo2yPnkA=";
+        rust-std = "sha256-DTEzSSywY+VAc0WPBdxZ1+wFqUT2lC9HhUtq73S27CY=";
+        cargo = "sha256-wZlt8YfeaKO2N6IRQkrReYjHju1IMZkGczMIHziYnuk=";
       };
     };
     x86_64-linux = {
       verusPlatform = "x86-linux";
-      verusHash = "sha256-m7u6bXGFeis39gpBlD5o3z4Btl1/CpbYuog03tzmKQA=";
+      verusHash = "sha256-ny2CoCtQwYgzfdlY8w7LhJrmwcUgWrlG11GVO98aF6M=";
       rustTarget = "x86_64-unknown-linux-gnu";
       rustHashes = {
-        rustc = "sha256-L/Bf+cCKkIYef25AZbQKi4dGO0V2GG/WE4ccPjfyCR8=";
-        rust-std = "sha256-EJsHQiW/W56jggiQh2v99O0WGtv6+UsrS1mEyF7l2Vg=";
-        cargo = "sha256-U/NSGUlATVle+walXBLFZY1O0cdVZvM9PVFOrr5wvYo=";
+        rustc = "sha256-6Ojwp52iOnUmrqNPLaWeluqPUeTvXlo4MfcfQeY6SV4=";
+        rust-std = "sha256-J8b/jOfWqWjcmMdODCFKkqHnth18KwJxiQQLxkmkvcE=";
+        cargo = "sha256-8KgffqLjI46F+ts7n1vAMRHtNoaXoE3TUFZ/btg21jg=";
       };
     };
   };

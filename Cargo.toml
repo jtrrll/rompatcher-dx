@@ -12,10 +12,10 @@ readme = "README.md"
 keywords = ["rom", "patch", "ips", "romhacking"]
 
 [workspace.dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
 proptest = "1.12"
 rompatcher-dx = { path = "crates/rompatcher-dx" }
-vstd = "=0.0.0-2026-11-01-0251"
+vstd = "=0.0.0-2026-12-27-0304"
 
 [workspace.lints.rust]
 future_incompatible = { level = "deny", priority = -1 }
