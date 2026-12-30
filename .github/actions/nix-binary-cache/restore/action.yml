@@ -19,6 +19,6 @@ runs:
       name: Restore binary cache
       uses: actions/cache/restore@v6
       with:
-        key: nix-binary-cache-${{ runner.os }}-${{ steps.nixpkgs.outputs.rev }}-${{ github.run_id }}
+        key: nix-binary-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.nixpkgs.outputs.rev }}-${{ github.run_id }}
         path: ${{ inputs.path }}
-        restore-keys: nix-binary-cache-${{ runner.os }}-${{ steps.nixpkgs.outputs.rev }}-
+        restore-keys: nix-binary-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.nixpkgs.outputs.rev }}-
