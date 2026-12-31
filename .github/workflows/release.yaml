@@ -1,114 +1,17 @@
 name: Release
 'on':
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Optional semver version override (e.g. v1.0.0); auto-computed from conventional commits if empty
-        required: false
-        type: string
-permissions:
-  contents: write
+  push:
+    tags:
+      - v*
+permissions: {}
 concurrency:
   cancel-in-progress: false
-  group: release
+  group: release-${{ github.ref_name }}
 jobs:
-  prepare:
-    name: Prepare release
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-      - name: Verify release commit is on main
-        run: |
-          set -euo pipefail
-          git fetch origin main
-          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
-            echo "::error::Releases must be triggered from the tip of main."
-            exit 1
-          fi
-      - uses: DeterminateSystems/nix-installer-action@v23
-        with:
-          extra-conf: |
-            allow-import-from-derivation = false
-      - id: version
-        name: Compute next semver version and release notes
-        env:
-          VERSION_OVERRIDE: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [ -n "$VERSION_OVERRIDE" ]; then
-            next_tag="v${VERSION_OVERRIDE#v}"
-            if ! [[ "$next_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Invalid version override '$VERSION_OVERRIDE'; expected vX.Y.Z."
-              exit 1
-            fi
-          else
-            next_tag="$(nix run --inputs-from . nixpkgs#git-cliff -- --bumped-version)"
-          fi
-
-          if git rev-parse -q --verify "refs/tags/$next_tag" > /dev/null; then
-            echo "::error::Tag '$next_tag' already exists."
-            exit 1
-          fi
-
-          nix run --inputs-from . nixpkgs#git-cliff -- \
-            --unreleased \
-            --tag "$next_tag" \
-            --strip header \
-            -o release_notes.md
-
-          if ! grep -q '^- ' release_notes.md; then
-            echo "::error::No releasable conventional commits found since the last release."
-            exit 1
-          fi
-
-          echo "tag=$next_tag" >> "$GITHUB_OUTPUT"
-          echo "version=${next_tag#v}" >> "$GITHUB_OUTPUT"
-      - name: Bump workspace version and push tag
-        env:
-          NEXT_TAG: ${{ steps.version.outputs.tag }}
-          NEXT_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          git checkout -B main origin/main
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          awk -v ver="$NEXT_VERSION" '
-            /^\[workspace\.package\]$/ { in_section = 1 }
-            /^\[/ && !/^\[workspace\.package\]$/ { in_section = 0 }
-            in_section && /^version = / && !done {
-              print "version = \"" ver "\""
-              done = 1
-              next
-            }
-            { print }
-          ' Cargo.toml > Cargo.toml.tmp
-          mv Cargo.toml.tmp Cargo.toml
-
-          nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc --command \
-            cargo update --workspace
-
-          if ! git diff --quiet Cargo.toml Cargo.lock; then
-            git add Cargo.toml Cargo.lock
-            git commit -m "chore(release): prepare $NEXT_TAG"
-            git push origin main
-          fi
-
-          git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
-          git push origin "$NEXT_TAG"
-      - name: Upload release notes
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-notes
-          path: release_notes.md
   build:
     name: Build (${{ matrix.target }})
-    needs: prepare
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -132,8 +35,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           extra-conf: |
@@ -146,7 +47,7 @@ jobs:
         shell: bash
         env:
           ARCHIVE_FORMAT: ${{ matrix.archive-format }}
-          TAG: ${{ needs.prepare.outputs.tag }}
+          TAG: ${{ github.ref_name }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -155,21 +56,13 @@ jobs:
           install -m 644 LICENSE README.md "dist/${pkg}/"
           if [ "$ARCHIVE_FORMAT" = "zip" ]; then
             install -m 755 result/bin/rompatcher-dx.exe "dist/${pkg}/rompatcher-dx.exe"
-            archive="${pkg}.zip"
             repo_root="$PWD"
-            (cd dist && nix run --inputs-from "$repo_root" nixpkgs#zip -- -r "${archive}" "${pkg}")
+            (cd dist && nix run --inputs-from "$repo_root" nixpkgs#zip -- -r "${pkg}.zip" "${pkg}")
           else
             install -m 755 result/bin/rompatcher-dx "dist/${pkg}/rompatcher-dx"
-            archive="${pkg}.tar.gz"
-            tar -C dist -czf "dist/${archive}" "${pkg}"
+            tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
           fi
           rm -rf "dist/${pkg}"
-          cd dist
-          if command -v sha256sum > /dev/null; then
-            sha256sum "${archive}" | sed 's/ \*/  /' > "${archive}.sha256"
-          else
-            shasum -a 256 "${archive}" > "${archive}.sha256"
-          fi
       - name: Upload release archive
         uses: actions/upload-artifact@v7
         with:
@@ -177,51 +70,39 @@ jobs:
           path: dist/*
   publish:
     name: Publish GitHub Release
-    needs:
-      - prepare
-      - build
+    needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - name: Download release notes
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notes
-          path: .
       - name: Download release archives
         uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
           path: dist
-      - name: Combine checksums
-        run: |
-          set -euo pipefail
-          cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS.txt
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt \
+          (cd dist && sha256sum -- * | sort -k2 > SHA256SUMS.txt)
+          gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
-            --notes-file release_notes.md
+            --generate-notes
   publish-crates:
     name: Publish to crates.io
-    needs:
-      - prepare
-      - build
-    runs-on: ubuntu-latest
+    needs: build
     permissions:
       contents: read
       id-token: write
+    runs-on: ubuntu-latest
     env:
       BOOTSTRAP_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           extra-conf: |
