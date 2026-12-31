@@ -3,3 +3,6 @@
 
 # Rust
 target/
+
+# Verus
+.verus-solver-log/

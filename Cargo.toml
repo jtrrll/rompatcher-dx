@@ -9,7 +9,7 @@ rust-version = "1.85"
 license = "AGPL-3.0-only"
 repository = "https://github.com/jtrrll/rompatcher-dx"
 readme = "README.md"
-keywords = ["rom", "patch", "ips", "romhacking"]
+keywords = ["rom", "patch", "romhacking"]
 
 [workspace.dependencies]
 clap = { version = "4.6", features = ["derive"] }
