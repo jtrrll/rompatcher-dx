@@ -57,7 +57,7 @@ struct CreateArgs {
         short,
         long,
         value_enum,
-        default_value_t = Format::Ips,
+        default_value_t = Format::Ups,
         help = "Patch format to create"
     )]
     format: Format,
