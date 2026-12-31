@@ -904,20 +904,22 @@ proof fn lemma_encode_records_prefix_match(
             }
         };
         lemma_encode_records_cons(full);
-        assert(spec_encode_record(prefix[0]) + (spec_encode_records(prefix.skip(1)) + rest_bytes)
-            =~= spec_encode_record(full[0]) + spec_encode_records(full.skip(1)));
-        lemma_encode_record_unique(
-            prefix[0],
-            spec_encode_records(prefix.skip(1)) + rest_bytes,
-            full[0],
-            spec_encode_records(full.skip(1)),
-        );
-        lemma_encode_records_prefix_match(prefix.skip(1), rest_bytes, full.skip(1));
-        assert(full.take(prefix.len() as int) =~= seq![full[0]] + full.skip(1).take(
-            (prefix.len() - 1) as int,
-        ));
-        assert(prefix =~= seq![prefix[0]] + prefix.skip(1));
-        assert(full.skip(prefix.len() as int) =~= full.skip(1).skip((prefix.len() - 1) as int));
+        let p_tail = prefix.skip(1);
+        let f_tail = full.skip(1);
+        let p_rest = spec_encode_records(p_tail) + rest_bytes;
+        let f_rest = spec_encode_records(f_tail);
+        assert(spec_encode_record(prefix[0]) + p_rest =~= spec_encode_record(full[0]) + f_rest);
+        lemma_encode_record_unique(prefix[0], p_rest, full[0], f_rest);
+        lemma_encode_records_prefix_match(p_tail, rest_bytes, f_tail);
+        assert(full.take(prefix.len() as int) =~= prefix) by {
+            assert forall|i: int| 0 <= i < prefix.len() implies full.take(prefix.len() as int)[i]
+                == #[trigger] prefix[i] by {
+                if i > 0 {
+                    assert(f_tail.take(p_tail.len() as int)[i - 1] == p_tail[i - 1]);
+                }
+            };
+        };
+        assert(full.skip(prefix.len() as int) =~= f_tail.skip(p_tail.len() as int));
     }
 }
 

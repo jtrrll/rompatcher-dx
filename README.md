@@ -24,15 +24,16 @@ Each implemented format module exposes the same core API:
 
 All executable code is verified with [Verus](https://github.com/verus-lang/verus).
 
-### Trusted Specifications (TCB)
+### Trusted Computing Base (TCB)
 
-Only the declarative specs and toolchain are trusted:
+Only the declarative specs, CRC-32 hashing, and toolchain are trusted:
 
 - **Format specs**: human-readable specs in [`specs/`](specs/) and their pure-math Verus models (`ips::spec`, `ups::spec`).
 - **Primitive specs**: bit-by-bit CRC-32/ISO-HDLC (`spec_crc32`) and bijective base-128 VLV (`spec_encode_vlv`).
+- **Checksum implementation**: [`crc32fast`](https://crates.io/crates/crc32fast) (assumed equivalent to `spec_crc32`).
 - **Toolchain**: `rustc`, Verus, `vstd`, and Z3.
 
-Everything executable (codecs, appliers, diff encoders, slicing-by-8 CRC-32) is machine-checked against these specs. Specific `PatchError` variants are outside the proofs; `Ok` vs `Err` soundness and completeness are proven.
+All other executable code (codecs, appliers, diff encoders, VLV codec) is machine-checked against these specs. Specific `PatchError` variants are outside the proofs; `Ok` vs `Err` soundness and completeness are proven.
 
 ### Proven Properties
 
@@ -40,7 +41,7 @@ Everything executable (codecs, appliers, diff encoders, slicing-by-8 CRC-32) is 
 - **Apply**: matches `spec_apply` byte-for-byte, failing iff the spec rejects the input or the output exceeds `isize::MAX`.
 - **Create**: emits valid patch bytes transforming `source` into `target`, failing only when the pair is not expressible in the format or exceeds platform capacity.
 - **Reversibility (UPS)**: proven for every patch produced by `ups::create`, unconditionally for same-size/growing patches, and generally whenever truncated tail bytes match the patch's XOR mask.
-- **Primitives**: fast checksum and variable-length integer implementations are proven equivalent to their reference specs.
+- **Primitives**: variable-length integer codec is proven equivalent to its reference spec.
 - **Safety**: `#![forbid(unsafe_code)]`, with Verus proving no panics, arithmetic overflow, or out-of-bounds indexing.
 
 Re-run the proofs with Nix:
