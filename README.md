@@ -22,16 +22,14 @@ Each implemented format module exposes the same core API:
 
 ## Formal Verification
 
-All executable code is verified with [Verus](https://github.com/verus-lang/verus).
+Each patch format is verified with [Verus](https://github.com/verus-lang/verus).
 
 ### Trusted Computing Base (TCB)
-
-Only the declarative specs, CRC-32 hashing, and toolchain are trusted:
 
 - **Format specs**: human-readable specs in [`specs/`](specs/) and their pure-math Verus models (`ips::spec`, `ups::spec`).
 - **Primitive specs**: bit-by-bit CRC-32/ISO-HDLC (`spec_crc32`) and bijective base-128 VLV (`spec_encode_vlv`).
 - **Checksum implementation**: [`crc32fast`](https://crates.io/crates/crc32fast) (assumed equivalent to `spec_crc32`).
-- **Toolchain**: `rustc`, Verus, `vstd`, and Z3.
+- **Toolchain**: Rust, Verus, and Z3.
 
 All other executable code (codecs, appliers, diff encoders, VLV codec) is machine-checked against these specs. Specific `PatchError` variants are outside the proofs; `Ok` vs `Err` soundness and completeness are proven.
 
@@ -44,7 +42,7 @@ All other executable code (codecs, appliers, diff encoders, VLV codec) is machin
 - **Primitives**: variable-length integer codec is proven equivalent to its reference spec.
 - **Safety**: `#![forbid(unsafe_code)]`, with Verus proving no panics, arithmetic overflow, or out-of-bounds indexing.
 
-Re-run the proofs with Nix:
+Run the proofs with Nix:
 
 ```sh
 nix build --print-build-logs .#checks.$(nix eval --raw --impure --expr builtins.currentSystem).verus
@@ -80,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### CLI
 
-Prebuilt binaries are on [GitHub Releases](https://github.com/jtrrll/rompatcher-dx/releases), or run via Nix (`nix run github:jtrrll/rompatcher-dx#rompatcher-dx -- --help`). Output is written to `stdout`.
+Prebuilt binaries are on [GitHub Releases](https://github.com/jtrrll/rompatcher-dx/releases), or build via Nix (`nix build github:jtrrll/rompatcher-dx#rompatcher-dx`). Output is written to `stdout`.
 
 ```sh
 # Apply one or more patches (format auto-detected, or set with --format)
