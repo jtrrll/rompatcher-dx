@@ -91,7 +91,7 @@ jobs:
           mv Cargo.toml.tmp Cargo.toml
 
           nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc --command \
-            cargo update --workspace --offline
+            cargo update --workspace
 
           if ! git diff --quiet Cargo.toml Cargo.lock; then
             git add Cargo.toml Cargo.lock
@@ -234,5 +234,5 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || env.BOOTSTRAP_TOKEN }}
         run: |
-          nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc --command \
+          nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc nixpkgs#stdenv.cc --command \
             cargo publish --package rompatcher-dx --locked
